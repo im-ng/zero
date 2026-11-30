@@ -306,7 +306,7 @@ Per-service logs, RSS samples and the exact thresholds are in the report.
 Prometheus metrics are exposed at `/metrics` and a health endpoint at `/.well-known/health` (liveness/status). Distributed tracing via TraceID is attached to every request.
 
 ```bash
-curl 127.0.0.1:8080/metrics   # http_requests_total, app_sql_response, ...
+curl 127.0.0.1:2121/metrics   # http_requests_total, app_sql_response, ...
 curl 127.0.0.1:8080/.well-known/health
 ```
 

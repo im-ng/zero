@@ -2,8 +2,9 @@
 ///! package crud
 const std = @import("std");
 
-const protobuf = @import("zero").protobuf;
+const protobuf = @import("protobuf");
 const fd = protobuf.fd;
+const fdf = protobuf.fdf;
 
 /// A single user row. `email` is optional (proto3 presence) so it maps cleanly
 /// to the nullable Postgres column.
@@ -14,8 +15,8 @@ pub const User = struct {
 
     pub const _desc_table = .{
         .id = fd(1, .{ .scalar = .int64 }),
-        .name = fd(2, .{ .scalar = .string }),
-        .email = fd(3, .{ .scalar = .string }),
+        .name = fdf(2, .{ .scalar = .string }, .{ .utf8_validation = .verify }),
+        .email = fdf(3, .{ .scalar = .string }, .{ .utf8_validation = .verify }),
     };
 
     /// Encodes the message to the writer
@@ -86,8 +87,8 @@ pub const CreateUserRequest = struct {
     email: ?[]const u8 = null,
 
     pub const _desc_table = .{
-        .name = fd(1, .{ .scalar = .string }),
-        .email = fd(2, .{ .scalar = .string }),
+        .name = fdf(1, .{ .scalar = .string }, .{ .utf8_validation = .verify }),
+        .email = fdf(2, .{ .scalar = .string }, .{ .utf8_validation = .verify }),
     };
 
     /// Encodes the message to the writer
@@ -158,8 +159,8 @@ pub const UpdateUserRequest = struct {
     email: ?[]const u8 = null,
 
     pub const _desc_table = .{
-        .name = fd(1, .{ .scalar = .string }),
-        .email = fd(2, .{ .scalar = .string }),
+        .name = fdf(1, .{ .scalar = .string }, .{ .utf8_validation = .verify }),
+        .email = fdf(2, .{ .scalar = .string }, .{ .utf8_validation = .verify }),
     };
 
     /// Encodes the message to the writer

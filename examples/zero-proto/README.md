@@ -1,6 +1,10 @@
 # zero-proto — PostgreSQL-backed protobuf CRUD
 
-A minimal [zero](https://github.com/anomalyco/zero) example that serves a protobuf-over-HTTP CRUD API backed by PostgreSQL. Requests and responses are encoded as protobuf (`Content-Type: application/x-protobuf`) — see `proto/crud.proto`.
+A minimal [zero](https://github.com/im-ng/zero) example that serves a 
+protobuf-over-HTTP CRUD API backed by PostgreSQL. 
+
+Requests and responses are encoded as protobuf (`Content-Type: application/x-protobuf`),
+see `proto/crud.proto`.
 
 A `User` entity supports full create / read / update / delete operations on the isolated `proto_users` table.
 
@@ -26,7 +30,9 @@ zig build            # produces ./zig-out/bin/proto
 ./zig-out/bin/proto
 ```
 
-The server listens on `:8080` and connects to PostgreSQL from `configs/.env`. On startup it runs the `proto_users` table migration automatically.
+The server listens on `:8080` and connects to PostgreSQL from `configs/.env`. 
+
+On startup it runs the `proto_users` table migration automatically.
 
 Regenerate the generated structs after editing the schema:
 
@@ -40,7 +46,7 @@ Protobuf bodies are binary, so encode/decode them with `protoc`. Given `proto/cr
 
 ```bash
 # create a user (with email)
-echo 'name: "alice" email: "alice@example.com"' \
+echo 'name: "sashti" email: "sashti@example.com"' \
   | protoc --encode=crud.CreateUserRequest proto/crud.proto \
   > /tmp/create.bin
 
@@ -50,22 +56,22 @@ curl -s localhost:8080/users \
   -o /tmp/resp.bin
 
 protoc --decode=crud.UserResponse proto/crud.proto < /tmp/resp.bin
-# user { id: 1 name: "alice" email: "alice@example.com" }
+# user { id: 1 name: "sashti" email: "sashti@example.com" }
 
 # create without email
-echo 'name: "bob"' \
+echo 'name: "anu"' \
   | protoc --encode=crud.CreateUserRequest proto/crud.proto > /tmp/create.bin
 curl -s localhost:8080/users --data-binary @/tmp/create.bin \
   -H 'content-type: application/x-protobuf' -o /tmp/resp.bin
 protoc --decode=crud.UserResponse proto/crud.proto < /tmp/resp.bin
-# user { id: 2 name: "bob" }
+# user { id: 2 name: "anu" }
 
 # list
 curl -s localhost:8080/users -H 'content-type: application/x-protobuf' -o /tmp/list.bin
 protoc --decode=crud.UserList proto/crud.proto < /tmp/list.bin
 
 # update (rename only)
-echo 'name: "alice2"' \
+echo 'name: "sashtika"' \
   | protoc --encode=crud.UpdateUserRequest proto/crud.proto > /tmp/upd.bin
 curl -s -X PUT localhost:8080/users/1 --data-binary @/tmp/upd.bin \
   -H 'content-type: application/x-protobuf' -o /tmp/resp.bin
@@ -79,3 +85,4 @@ protoc --decode=crud.DeleteResponse proto/crud.proto < /tmp/del.bin
 ```
 
 `protoc` is required for the commands above (the build's `gen-proto` step downloads it on first run).
+ 

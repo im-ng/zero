@@ -10,7 +10,7 @@ pub const std_options: std.Options = .{
 };
 
 const User = struct {
-    id: i64,
+    id: i32,
     name: []const u8,
     email: []const u8,
 };
@@ -20,7 +20,7 @@ const NewUser = struct {
     email: []const u8,
 };
 
-const NextId = struct { id: i64 };
+const NextId = struct { id: i32 };
 
 pub fn main(init: std.process.Init) !void {
     var gpa: std.heap.DebugAllocator(.{}) = .init;
@@ -72,9 +72,9 @@ fn notConfigured(ctx: *Context) void {
     ctx.response.json(.{ .message = "no SQL datasource configured (set DB_DIALECT)" }, .{}) catch {};
 }
 
-fn parseId(ctx: *Context) ?i64 {
+fn parseId(ctx: *Context) ?i32 {
     const raw = ctx.request.?.params.get("id") orelse return null;
-    return std.fmt.parseInt(i64, raw, 10) catch null;
+    return std.fmt.parseInt(i32, raw, 10) catch null;
 }
 
 fn badRequest(ctx: *Context, msg: []const u8) void {
@@ -83,7 +83,14 @@ fn badRequest(ctx: *Context, msg: []const u8) void {
 }
 
 pub fn listUsers(ctx: *Context) !void {
-    const users = try ctx.SQL.queryRows(ctx, User, "SELECT id, name, email FROM users ORDER BY id", .{});
+    // The shared `users` table allows NULL email; COALESCE keeps the mapped
+    // field non-null without depending on optional-column support in pg.zig.
+    const users = try ctx.SQL.queryRows(
+        ctx,
+        User,
+        "SELECT id, name, COALESCE(email, '') AS email FROM users ORDER BY id",
+        .{},
+    );
     defer {
         for (users) |u| {
             ctx.allocator.free(u.name);
@@ -106,11 +113,20 @@ pub fn createUser(ctx: *Context) !void {
     // Derive the next id in-app; works uniformly across SQLite/DuckDB/Postgres
     // (SERIAL/AUTOINCREMENT ignored) and ClickHouse (no AUTO_INCREMENT).
     const next = blk: {
-        const row = (try ctx.SQL.queryRow(ctx, NextId, "SELECT COALESCE(MAX(id),0)+1 AS id FROM users", .{})) orelse NextId{ .id = 1 };
+        const row = (try ctx.SQL.queryRow(
+            ctx,
+            NextId,
+            "SELECT COALESCE(MAX(id),0)+1 AS id FROM users",
+            .{},
+        )) orelse NextId{ .id = 1 };
         break :blk row.id;
     };
 
-    _ = try ctx.SQL.exec(ctx, "INSERT INTO users (id, name, email) VALUES (?, ?, ?)", .{ next, body.name, body.email });
+    _ = try ctx.SQL.exec(
+        ctx,
+        "INSERT INTO users (id, name, email) VALUES ($1, $2, $3)",
+        .{ next, body.name, body.email },
+    );
     try ctx.response.json(.{ .id = next, .status = "created" }, .{});
 }
 
@@ -119,7 +135,12 @@ pub fn getUser(ctx: *Context) !void {
         badRequest(ctx, "invalid :id");
         return;
     };
-    const user = try ctx.SQL.queryRow(ctx, User, "SELECT id, name, email FROM users WHERE id = ?", .{id});
+    const user = try ctx.SQL.queryRow(
+        ctx,
+        User,
+        "SELECT id, name, COALESCE(email, '') AS email FROM users WHERE id = $1",
+        .{id},
+    );
     if (user) |u| {
         defer {
             ctx.allocator.free(u.name);
@@ -145,7 +166,11 @@ pub fn updateUser(ctx: *Context) !void {
         return;
     };
 
-    _ = try ctx.SQL.exec(ctx, "UPDATE users SET name = ?, email = ? WHERE id = ?", .{ body.name, body.email, id });
+    _ = try ctx.SQL.exec(
+        ctx,
+        "UPDATE users SET name = $1, email = $2 WHERE id = $3",
+        .{ body.name, body.email, id },
+    );
     try ctx.response.json(.{ .id = id, .status = "updated" }, .{});
 }
 
@@ -154,6 +179,6 @@ pub fn deleteUser(ctx: *Context) !void {
         badRequest(ctx, "invalid :id");
         return;
     };
-    _ = try ctx.SQL.exec(ctx, "DELETE FROM users WHERE id = ?", .{id});
+    _ = try ctx.SQL.exec(ctx, "DELETE FROM users WHERE id = $1", .{id});
     try ctx.response.json(.{ .id = id, .status = "deleted" }, .{});
 }

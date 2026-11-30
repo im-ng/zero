@@ -1,6 +1,6 @@
 # zero-graphql — PostgreSQL-backed GraphQL CRUD
 
-A minimal [zero](https://github.com/anomalyco/zero) example that serves a GraphQL-over-HTTP API backed by PostgreSQL. 
+A minimal [zero](https://github.com/im-ng/zero) example that serves a GraphQL-over-HTTP API backed by PostgreSQL. 
 
 The schema exposes a `User` entity with full create / read / update / delete operations.
 

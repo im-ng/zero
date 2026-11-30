@@ -86,6 +86,13 @@ pub fn init(c: Config) !rateLimiter {
     };
 }
 
+/// httpz calls this from `Server.deinit()` for every registered middleware. The
+/// bucket map grows on the request path with the app allocator, so without this
+/// hook its buckets survive shutdown and show up as leaks.
+pub fn deinit(self: *rateLimiter) void {
+    self.buckets.deinit();
+}
+
 pub fn execute(self: *rateLimiter, req: *httpz.Request, res: *httpz.Response, executor: anytype) !void {
     if (!self.enabled) {
         return executor.next();
