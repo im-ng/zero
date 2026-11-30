@@ -5,8 +5,9 @@ All notable changes are tracked here. The full, linkable detail lives at
 
 ## [0.5.4] — current main
 
-Requires **Zig 0.17.0+** (hard cut; does not build on 0.16.x). Full detail in
-[RELEASE_NOTES_0.5.4.md](./RELEASE_NOTES_0.5.4.md).
+Requires **Zig 0.17.0+** (hard cut; does not build on 0.16.x). 
+
+Full detail in [RELEASE_NOTES_0.5.4](https://zerofmk.in/release-notes.html).
 
 - **Zig 0.17 hard cut** — deps wired to 0.17-ready forks (httpz, protobuf,
   opentelemetry, regexp, sqlite, zbench); `std.Build` port (`@Tuple`,
