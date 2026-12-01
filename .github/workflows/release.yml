@@ -37,18 +37,18 @@ jobs:
       - name: Set up Zig 0.17.0
         uses: korandoru/setup-zig@v1
         with:
-          version: "0.17.0"
+          zig-version: "0.17.0"
 
       - name: Install system libraries (Linux)
         if: startsWith(matrix.runner, 'ubuntu')
         run: |
           sudo apt-get update
-          sudo apt-get install -y librdkafka-dev libssl-dev
+          sudo apt-get install -y libssl-dev
 
       - name: Build and package
         run: |
           set -euo pipefail
-          zig build --release=fast -Dtarget="${{ matrix.target }}"
+          zig build -Dkafka=false -Dduckdb=false --release=fast -Dtarget="${{ matrix.target }}"
           mkdir -p dist
           tar -czf "dist/zero-${{ matrix.short }}.tar.gz" -C zig-out/bin zero
           sha256sum "dist/zero-${{ matrix.short }}.tar.gz" > "dist/zero-${{ matrix.short }}.tar.gz.sha256"
@@ -69,12 +69,12 @@ jobs:
       - name: Set up Zig 0.17.0
         uses: korandoru/setup-zig@v1
         with:
-          version: "0.17.0"
+          zig-version: "0.17.0"
 
       - name: Install system libraries (Linux)
         run: |
           sudo apt-get update
-          sudo apt-get install -y librdkafka-dev libssl-dev
+          sudo apt-get install -y libssl-dev
 
       - name: Generate SBOM
         run: ./scripts/gen-sbom.sh

@@ -352,6 +352,52 @@ items:
           maxRedirects: 5
           forwardAuthorizationHeader: false
   - info:
+      name: fileStore
+      type: folder
+      seq: 4
+    request:
+      auth: inherit
+    items:
+      - info:
+          name: Get File
+          type: http
+          seq: 1
+        http:
+          method: GET
+          url: http://localhost:8080/filestore?key=text.txt
+          params:
+            - name: key
+              value: text.txt
+              type: query
+          auth: inherit
+        settings:
+          encodeUrl: true
+          timeout: 0
+          followRedirects: true
+          maxRedirects: 5
+          forwardAuthorizationHeader: false
+      - info:
+          name: Post File
+          type: http
+          seq: 2
+        http:
+          method: POST
+          url: http://localhost:8080/filestore?key=text1.txt
+          params:
+            - name: key
+              value: text1.txt
+              type: query
+          body:
+            type: text
+            data: Post this content to the file
+          auth: inherit
+        settings:
+          encodeUrl: true
+          timeout: 0
+          followRedirects: true
+          maxRedirects: 5
+          forwardAuthorizationHeader: false
+  - info:
       name: graphQL
       type: folder
       seq: 2
@@ -499,52 +545,6 @@ items:
                 }
               }
             variables: ''
-          auth: inherit
-        settings:
-          encodeUrl: true
-          timeout: 0
-          followRedirects: true
-          maxRedirects: 5
-          forwardAuthorizationHeader: false
-  - info:
-      name: fileStore
-      type: folder
-      seq: 4
-    request:
-      auth: inherit
-    items:
-      - info:
-          name: Get File
-          type: http
-          seq: 1
-        http:
-          method: GET
-          url: http://localhost:8080/filestore?key=text.txt
-          params:
-            - name: key
-              value: text.txt
-              type: query
-          auth: inherit
-        settings:
-          encodeUrl: true
-          timeout: 0
-          followRedirects: true
-          maxRedirects: 5
-          forwardAuthorizationHeader: false
-      - info:
-          name: Post File
-          type: http
-          seq: 2
-        http:
-          method: POST
-          url: http://localhost:8080/filestore?key=text1.txt
-          params:
-            - name: key
-              value: text1.txt
-              type: query
-          body:
-            type: text
-            data: Post this content to the file
           auth: inherit
         settings:
           encodeUrl: true
@@ -798,7 +798,8 @@ items:
               - name: file
                 type: file
                 value:
-                  - /run/user/1000/doc/50193e9c/test.txt
+                  - /Users/ng/test.txt
+                contentType: text/plain; charset=utf-8
           auth: inherit
         settings:
           encodeUrl: true
@@ -1362,11 +1363,102 @@ items:
           followRedirects: true
           maxRedirects: 5
           forwardAuthorizationHeader: false
+  - info:
+      name: vault-pg
+      type: folder
+      seq: 21
+    request:
+      auth: inherit
+    items:
+      - info:
+          name: Create User
+          type: http
+          seq: 1
+        http:
+          method: POST
+          url: http://localhost:8080/users
+          body:
+            type: json
+            data: |-
+              {
+                "name": "sashti",
+                "email": "sashti@example.com"
+              }
+          auth: inherit
+        settings:
+          encodeUrl: true
+          timeout: 0
+          followRedirects: true
+          maxRedirects: 5
+          forwardAuthorizationHeader: false
+      - info:
+          name: Get Users
+          type: http
+          seq: 2
+        http:
+          method: GET
+          url: http://localhost:8080/users
+          auth: inherit
+        settings:
+          encodeUrl: true
+          timeout: 0
+          followRedirects: true
+          maxRedirects: 5
+          forwardAuthorizationHeader: false
+      - info:
+          name: Get User By ID
+          type: http
+          seq: 3
+        http:
+          method: GET
+          url: http://localhost:8080/users/1
+          auth: inherit
+        settings:
+          encodeUrl: true
+          timeout: 0
+          followRedirects: true
+          maxRedirects: 5
+          forwardAuthorizationHeader: false
+      - info:
+          name: Update User
+          type: http
+          seq: 4
+        http:
+          method: PUT
+          url: http://localhost:8080/users/1
+          body:
+            type: json
+            data: |-
+              {
+                "name": "sashtika",
+                "email": "sashti@example.com"
+              }
+          auth: inherit
+        settings:
+          encodeUrl: true
+          timeout: 0
+          followRedirects: true
+          maxRedirects: 5
+          forwardAuthorizationHeader: false
+      - info:
+          name: Delete User
+          type: http
+          seq: 5
+        http:
+          method: DELETE
+          url: http://localhost:8080/users/1
+          auth: inherit
+        settings:
+          encodeUrl: true
+          timeout: 0
+          followRedirects: true
+          maxRedirects: 5
+          forwardAuthorizationHeader: false
 bundled: true
 extensions:
   bruno:
     ignore:
       - node_modules
       - .git
-    exportedAt: '2026-10-05T00:31:20.319Z'
+    exportedAt: '2026-11-30T14:35:07.083Z'
     exportedUsing: Bruno
