@@ -108,8 +108,22 @@ pub fn build(b: *std.Build) void {
         module.linkSystemLibrary("rdkafka", .{ .weak = true });
     }
 
-    module.addLibraryPath(.{ .cwd_relative = "/usr/local/lib" });
-    module.addRPath(.{ .cwd_relative = "/usr/local/lib" });
+    if (builtin.os.tag == .macos) {
+        module.addLibraryPath(.{ .cwd_relative = "/usr/local/lib" });
+        module.addRPath(.{ .cwd_relative = "/usr/local/lib" });
+    } else {
+        // A cross-target link does not search system dirs automatically. Add
+        // Debian/Ubuntu's multiarch library directory for libssl/libcrypto.
+        const multiarch_lib: ?[]const u8 = switch (target.result.cpu.arch) {
+            .x86_64 => "/usr/lib/x86_64-linux-gnu",
+            .aarch64 => "/usr/lib/aarch64-linux-gnu",
+            .arm => "/usr/lib/arm-linux-gnueabihf",
+            else => null,
+        };
+        if (multiarch_lib) |p| {
+            module.addLibraryPath(.{ .cwd_relative = p });
+        }
+    }
     if (duckdb_enabled) {
         module.linkSystemLibrary("duckdb", .{ .weak = true });
     }
@@ -122,9 +136,32 @@ pub fn build(b: *std.Build) void {
             .c_source_file = b.path("src/tls/openssl.h"),
             .target = target,
             .optimize = optimize,
+            // Exposes openssl/ssl.h to translate-c via pkg-config on Linux.
+            .link_system_libs = &.{.{
+                .name = "ssl",
+                .options = .{ .use_pkg_config = .yes },
+            }},
         });
         if (builtin.os.tag == .macos) {
             t.addIncludePath(.{ .cwd_relative = "/usr/local/opt/openssl@3/include" });
+        } else {
+            // Debian/Ubuntu split opensslconf.h into a multiarch directory that
+            // translate-c does not search by default. Add both paths.
+            t.addIncludePath(.{ .cwd_relative = "/usr/include" });
+            const multiarch: ?[]const u8 = switch (target.result.cpu.arch) {
+                .x86_64 => "x86_64-linux-gnu",
+                .aarch64 => "aarch64-linux-gnu",
+                .arm => "arm-linux-gnueabihf",
+                else => null,
+            };
+            if (multiarch) |m| {
+                const p = std.fmt.allocPrint(
+                    b.allocator,
+                    "/usr/include/{s}",
+                    .{m},
+                ) catch "/usr/include";
+                t.addIncludePath(.{ .cwd_relative = p });
+            }
         }
         break :blk t.mod;
     };
