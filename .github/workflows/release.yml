@@ -30,10 +30,8 @@ jobs:
       matrix:
         include:
           - runner: ubuntu-latest
-            target: x86_64-linux-gnu
             short: x86_64-linux
           - runner: ubuntu-24.04-arm
-            target: aarch64-linux-gnu
             short: aarch64-linux
     steps:
       - name: Checkout
@@ -50,12 +48,12 @@ jobs:
         if: startsWith(matrix.runner, 'ubuntu')
         run: |
           sudo apt-get update
-          sudo apt-get install -y libssl-dev
+          sudo apt-get install -y libssl-dev pkg-config
 
       - name: Build and package
         run: |
           set -euo pipefail
-          zig build -Dkafka=false -Dduckdb=false --release=fast -Dtarget="${{ matrix.target }}"
+          zig build -Dkafka=false -Dduckdb=false --release=fast
           mkdir -p dist
           tar -czf "dist/zero-${{ matrix.short }}.tar.gz" -C zig-out/bin zero
           sha256sum "dist/zero-${{ matrix.short }}.tar.gz" > "dist/zero-${{ matrix.short }}.tar.gz.sha256"
@@ -83,7 +81,7 @@ jobs:
       - name: Install system libraries (Linux)
         run: |
           sudo apt-get update
-          sudo apt-get install -y libssl-dev
+          sudo apt-get install -y libssl-dev pkg-config
 
       - name: Generate SBOM
         run: ./scripts/gen-sbom.sh
