@@ -1,17 +1,22 @@
 name: Release
 
-# Build prebuilt `zero` binaries for the two supported Linux targets and publish them
-# as assets on the GitHub Release for the pushed tag. The install script
+# Build prebuilt `zero` binaries for the two supported Linux targets and publish
+# them as assets on the GitHub Release for a tag. A push to a v* tag starts the
+# workflow; a manual run takes the tag as an input. The install script
 # (docs/install.sh, served from GitHub Pages) downloads these assets.
 #
-# Each target is built on a NATIVE runner because Zig requires the system
-# libraries it links (librdkafka, OpenSSL) to be present at link time, and those
-# are architecture-specific — so cross-compiling all from one runner is not
-# possible. Linux/arm64 gets its own runner.
 on:
   push:
     tags:
       - "v*.*.*"
+  # Manual run: enter an existing v* tag. The workflow checks it out and
+  # attaches the release to that tag, independent of which ref triggered the run.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to build and publish (e.g. v0.5.4)"
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -33,9 +38,11 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - name: Set up Zig 0.17.0
-        uses: korandoru/setup-zig@v1
+        uses: mlugg/setup-zig@v2
         with:
           version: "0.17.0"
 
@@ -43,12 +50,12 @@ jobs:
         if: startsWith(matrix.runner, 'ubuntu')
         run: |
           sudo apt-get update
-          sudo apt-get install -y librdkafka-dev libssl-dev
+          sudo apt-get install -y libssl-dev
 
       - name: Build and package
         run: |
           set -euo pipefail
-          zig build --release=fast -Dtarget="${{ matrix.target }}"
+          zig build -Dkafka=false -Dduckdb=false --release=fast -Dtarget="${{ matrix.target }}"
           mkdir -p dist
           tar -czf "dist/zero-${{ matrix.short }}.tar.gz" -C zig-out/bin zero
           sha256sum "dist/zero-${{ matrix.short }}.tar.gz" > "dist/zero-${{ matrix.short }}.tar.gz.sha256"
@@ -65,16 +72,18 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - name: Set up Zig 0.17.0
-        uses: korandoru/setup-zig@v1
+        uses: mlugg/setup-zig@v2
         with:
           version: "0.17.0"
 
       - name: Install system libraries (Linux)
         run: |
           sudo apt-get update
-          sudo apt-get install -y librdkafka-dev libssl-dev
+          sudo apt-get install -y libssl-dev
 
       - name: Generate SBOM
         run: ./scripts/gen-sbom.sh
@@ -105,5 +114,6 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
           files: assets/*
-          generate_release_notes: true
+          generate_release_notes: false
