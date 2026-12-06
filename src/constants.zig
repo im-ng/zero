@@ -2,7 +2,7 @@ const std = @import("std");
 
 // Update this version on every tagged release
 // TODO: Inject this through build step
-pub const FRAMEWORK_VERSION = "0.5.5";
+pub const FRAMEWORK_VERSION = "0.5.5-rc1";
 
 // Safe default ceiling on distinct label sets per Prometheus metric. A runaway
 // label cardinality (e.g. a scanner hitting random 404 URLs) would otherwise
