@@ -1,0 +1,161 @@
+namespace: default
+nameOverride: "zero-sqlite"
+
+app:
+  name: zero-sqlite
+  version: "1.0.0"
+  logLevel: INFO
+  logFormat: text
+  authMode: ""
+  healthPath: /.well-known/health
+  metricsPath: /metrics
+  port: 8080
+  metricsPort: 2121
+
+image:
+  registry: gitea.pi/ng
+  repository: "zero-sqlite"
+  tag: "v1.0"
+
+replicaCount: 1
+
+strategy:
+  type: RollingUpdate
+  maxSurge: 1
+  maxUnavailable: 0
+
+# -- Plain env vars (highest precedence; override embedded configMap values)
+# env:
+#   APP_NAME: zero-sqlite
+#   APP_VERSION: "1.0.0"
+#   LOG_LEVEL: INFO
+#   LOG_FORMAT: text
+
+# -- Individual secret-referenced env vars (e.g. DB / S3 / service credentials)
+# secretEnv:
+#   - name: DB_PASSWORD
+#     secretName: zero-sqlite-secret
+#     key: DB_PASSWORD
+ 
+# -- Embedded ConfigMap auto-loaded as envFrom (named "zero-sqlite-cm")
+configMap:
+  enabled: true
+  data:
+    APP_NAME: zero-sqlite
+    APP_VERSION: "1.0.0"
+    LOG_LEVEL: INFO
+    LOG_FORMAT: text
+    HTTP_PORT: '8080'
+    ZERO_FRAMEWORK_MEM_SIZE: '8'
+    ZERO_HTTP_WORKERS: '2'
+    ZERO_HTTP_MAX_BODY_SIZE: '1048576'
+    ZERO_HTTP_LARGE_BUFFER_SIZE: '1048576'
+    ZERO_HTTP_LARGE_BUFFER_COUNT: '8'
+    ZERO_HTTP_THREAD_POOL_COUNT: '16'
+    ZERO_REQUEST_TIMEOUT_MS: '30000'
+    INBOUND_MAX_CONCURRENT: '0'
+    RATE_LIMIT_ENABLE: 'false'
+    # --- Inbound rate limiting (fixed-window) ---
+    # RATE_LIMIT_ENABLE: 'false'
+    # RATE_LIMIT_MAX: '100'
+    # RATE_LIMIT_WINDOW: '1m'
+    # RATE_LIMIT_KEY: 'ip'                      # ip | header:<name>
+    # --- SQL datasource ---
+    DB_DIALECT: 'sqlite'
+    SQLITE_PATH: './data/zero-sqlite.db'
+    SQLITE_CREATE: 'true'
+    SQLITE_WRITE: 'true'
+    SQLITE_THREADING: 'multi-thread'
+    SQLITE_POOL_SIZE: '1'
+    # DB_SSL_MODE: 'require'
+    # SQL_CIRCUIT_BREAKER_ENABLE: 'true'
+    # --- Required config keys (comma-separated; framework fails fast if missing) ---
+    REQUIRED_CONFIG_KEYS: 'HTTP_PORT'
+    METRICS_BIND: 'all' 
+
+# -- Embedded Secret auto-loaded as envFrom (named "zero-sqlite-secret")
+secret:
+  enabled: true
+  type: Opaque
+  stringData:
+    DB_PASSWORD: password
+
+# -- Resource sizing for zero 0.16 steady-state RSS (~16-65MiB)
+resources:
+  requests:
+    cpu: 100m
+    memory: 64Mi
+  limits:
+    cpu: 200m
+    memory: 128Mi
+
+# -- Persist SQLite / file-store data
+volumeMounts:
+  - name: zero-data
+    mountPath: /app/data
+volumes:
+  - name: zero-data
+    persistentVolumeClaim:
+      claimName: zero-local-storage
+
+ingress:
+  enabled: true
+  className: traefik
+  host: zero-sqlite.pi
+  path: /
+  pathType: Prefix
+  tls:
+    enabled: true
+    secretName: zero-sqlite.crt
+
+service:
+  type: ClusterIP
+  labels:
+    app: zero-sqlite
+
+serviceMonitor:
+  enabled: true
+  interval: 15s
+  labels:
+    app: zero-sqlite
+    team: zero
+
+# -- Prometheus alert rules (standalone Prometheus, rule ConfigMap form)
+alerts:
+  enabled: true
+  namespace: monitoring
+  labels:
+    app: zero-sqlite
+  groups:
+    - name: zero-sqlite
+      rules:
+        - alert: ZeroAppDown
+          expr: up{job="zero-sqlite"} == 0
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Zero app is down"
+            description: "Zero app {{ $labels.job }} unreachable for 5 minutes."
+
+autoscaling:
+  enabled: false
+  minReplicas: 1
+  maxReplicas: 1
+  targetCPUUtilizationPercentage: 70
+  targetMemoryUtilizationPercentage: 80
+
+serviceAccount:
+  create: false
+
+podSecurityContext:
+  runAsNonRoot: true
+  fsGroup: 1000
+
+securityContext:
+  runAsUser: 1000
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL

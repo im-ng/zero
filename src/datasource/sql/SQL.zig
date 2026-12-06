@@ -17,6 +17,56 @@ const Mapper = root.pgz.Mapper;
 /// rather than grow the allocator without bound.
 const max_query_rows: usize = 10_000;
 
+/// Exact translated length: each `?` (1 byte) becomes `$` + digits(k).
+fn Plen(comptime q: []const u8) usize {
+    comptime {
+        var qs: usize = 0;
+        var hi: usize = 0;
+        for (q) |c| {
+            if (c == '?') {
+                qs += 1;
+                if (qs >= 10) hi += 1;
+            }
+        }
+        return q.len + qs + hi;
+    }
+}
+
+/// Comptime-translate `?` placeholders to Postgres's `$1..$n` form. pgz sends
+/// the SQL verbatim to the server's Parse message, where only `$n` is valid —
+/// a `?` is a syntax error. Queries without `?` (already-`$n` callers, DDL)
+/// pass through unchanged, so this is invisible to existing pgz-style callers.
+/// One caveat: a `?` inside a SQL string literal is translated too, so don't
+/// put bare `?` in string literals (same rule as the MySQL interpolator).
+/// Mirrors `std.fmt.comptimePrint`: `inline` + `*const [N]u8` return, because a
+/// comptime-built slice cannot be returned through a runtime function.
+inline fn Placeholders(comptime q: []const u8) *const [Plen(q)]u8 {
+    comptime {
+        @setEvalBranchQuota(q.len * 10 + 1000);
+        var buf: [Plen(q)]u8 = undefined;
+        var o: usize = 0;
+        var k: usize = 1;
+        for (q) |c| {
+            if (c == '?') {
+                buf[o] = '$';
+                o += 1;
+                if (k >= 10) {
+                    buf[o] = '0' + @as(u8, @intCast(k / 10));
+                    o += 1;
+                }
+                buf[o] = '0' + @as(u8, @intCast(k % 10));
+                o += 1;
+                k += 1;
+            } else {
+                buf[o] = c;
+                o += 1;
+            }
+        }
+        const final = buf;
+        return &final;
+    }
+}
+
 sql: *pgz.Pool,
 log: *root.logger,
 metricz: *root.metricz = undefined,
@@ -115,7 +165,11 @@ pub fn queryRow(self: *Self, ctx: *context, comptime Type: type, comptime query:
     const conn = try self.acquireConn();
     defer self.releaseConn(conn);
 
-    var maybe = conn.rowOpts(query, args, .{ .timeout = self.statement_timeout_ms }) catch |err| {
+    var maybe = conn.rowOpts(
+        Placeholders(query),
+        args,
+        .{ .timeout = self.statement_timeout_ms },
+    ) catch |err| {
         if (err == error.PG) {
             if (conn.err) |pge| {
                 self.log.err(pge.message);
@@ -142,7 +196,11 @@ pub fn queryRows(self: *Self, ctx: *root.Context, comptime Type: type, comptime 
     const conn = try self.acquireConn();
     defer self.releaseConn(conn);
 
-    const rows = conn.queryOpts(query, args, .{ .column_names = true, .timeout = self.statement_timeout_ms }) catch |err| {
+    const rows = conn.queryOpts(
+        Placeholders(query),
+        args,
+        .{ .column_names = true, .timeout = self.statement_timeout_ms },
+    ) catch |err| {
         if (err == error.PG) {
             if (conn.err) |pge| {
                 self.log.err(pge.message);
@@ -170,7 +228,11 @@ pub fn exec(self: *Self, comptime query: []const u8, args: anytype) !i64 {
     const conn = try self.acquireConn();
     defer self.releaseConn(conn);
 
-    const id = conn.execOpts(query, args, .{ .timeout = self.statement_timeout_ms }) catch |err| {
+    const id = conn.execOpts(
+        Placeholders(query),
+        args,
+        .{ .timeout = self.statement_timeout_ms },
+    ) catch |err| {
         if (err == error.PG) {
             if (conn.err) |pge| {
                 self.log.err(pge.message);
@@ -195,7 +257,11 @@ pub fn execWithContext(self: *Self, _: *context, comptime query: []const u8, arg
     const conn = try self.acquireConn();
     defer self.releaseConn(conn);
 
-    const id = conn.execOpts(query, args, .{ .timeout = self.statement_timeout_ms }) catch |err| {
+    const id = conn.execOpts(
+        Placeholders(query),
+        args,
+        .{ .timeout = self.statement_timeout_ms },
+    ) catch |err| {
         if (err == error.PG) {
             if (conn.err) |pge| {
                 self.log.err(pge.message);
@@ -227,7 +293,11 @@ pub fn select(self: *Self, comptime _type: anytype, comptime query: []const u8, 
     const conn = try self.acquireConn();
     defer self.releaseConn(conn);
 
-    const row = try conn.queryOpts(query, args, .{ .column_names = true, .timeout = self.statement_timeout_ms });
+    const row = try conn.queryOpts(
+        Placeholders(query),
+        args,
+        .{ .column_names = true, .timeout = self.statement_timeout_ms },
+    );
     defer row.deinit();
 
     var result: _type = undefined;
@@ -259,7 +329,11 @@ pub fn selectSlice(
     const conn = try self.acquireConn();
     defer self.releaseConn(conn);
 
-    const rows = try conn.queryOpts(query, args, .{ .column_names = true, .timeout = self.statement_timeout_ms });
+    const rows = try conn.queryOpts(
+        Placeholders(query),
+        args,
+        .{ .column_names = true, .timeout = self.statement_timeout_ms },
+    );
     defer rows.deinit();
 
     var res = rows.mapper(_type, .{ .dupe = true, .allocator = ctx.allocator });
@@ -321,4 +395,24 @@ pub fn rollback(self: *Self) void {
         self.sql.release(conn);
         self.transaction_conn = null;
     }
+}
+
+test "Placeholders translates ? to numbered $n and leaves other SQL untouched" {
+    // arg-passing (how the query fns use it): the translated string flows into
+    // pgz's runtime `sql` parameter.
+    try std.testing.expectEqual(@as(usize, 4), fakeLen(Placeholders("x=?")));
+    try std.testing.expectEqualStrings("$1$2$3", comptime Placeholders("???"));
+    try std.testing.expectEqualStrings("BEGIN", comptime Placeholders("BEGIN"));
+    // double-digit numbering: the 10th and 11th placeholders get two digits
+    try std.testing.expectEqualStrings(
+        "$1$2$3$4$5$6$7$8$9$10$11",
+        comptime Placeholders("???????????"),
+    );
+    try std.testing.expectEqualStrings("SELECT * FROM t WHERE x = $1", comptime Placeholders("SELECT * FROM t WHERE x = $1"));
+    try std.testing.expectEqual(@TypeOf(Placeholders("x=?")), *const [4]u8);
+}
+
+/// Stand-in for pgz's runtime `sql` parameter.
+fn fakeLen(sql: []const u8) usize {
+    return sql.len;
 }
