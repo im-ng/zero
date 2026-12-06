@@ -37,11 +37,12 @@
 > [!note]
 > Zero is pre-1.0 and releases often as the core API settles. For production today,
 > pin the `stable-*` branch or a tagged release; `0.5.5` is the target where the
-> public API is considered stable enough for production load.
+> public API is considered stable enough for production load. The current
+> candidate is **v0.5.5-rc1**.
 
 | Branch            | Zero Version | Zig Support | Use it for      |
 | ----------------- | ------------ | ----------- | --------------- |
-| **main**          | 0.5.4        | 0.17.0      | latest features |
+| **main**          | 0.5.5-rc1    | 0.17.0      | latest features |
 | **stable-0.16.0** | 0.5.3        | 0.16.0      | stable features |
 | **stable-0.15.2** | 0.0.3        | 0.15.2      | older toolchain |
 
@@ -453,7 +454,7 @@ ENTRYPOINT ["/app"]
 
 | Branch            | Version               | Remarks            |
 | ----------------- | --------------------- | ------------------ |
-| **main**          | 0.5.4+ (experimental) | Zig 0.17.0         |
+| **main**          | 0.5.5-rc1             | Zig 0.17.0         |
 | **v0.5.3**        | Stable (experimental) | Zig 0.16.0         |
 | **stable-0.15.2** | 0.15.2                | Legacy/Handwritten |
 

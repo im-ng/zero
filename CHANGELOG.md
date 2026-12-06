@@ -3,6 +3,33 @@
 All notable changes are tracked here. The full, linkable detail lives at
 [zerofmk.in](https://zerofmk.in). Version follows the framework's `build.zig.zon`.
 
+## [0.5.5-rc1] — release candidate
+
+Targets **Zig 0.17.0**. Built from the hardened release pipeline: pinned to
+`-Dtarget=<target> -Dcpu=baseline`, and the shipped `zero` binary is the
+migrator CLI alone — it links libc only, so it runs on any x86_64/aarch64
+CPU (the v0.5.4 binaries crashed with SIGILL on CPUs without AVX-512).
+
+- **Portable release binary** — `-Dtarget`/`-Dcpu=baseline` in the release
+  build; `zero` gets its own root module (`src/cli_main.zig`) with no
+  framework graph: no OpenSSL, no librdkafka, no vendored datasources.
+- **Release pipeline** — least-privilege workflow permissions; every action
+  pinned to a commit SHA and the zero-kcov images to digests; OpenSSF
+  Scorecard workflow + README badge; Sigstore attestations on the release
+  artifacts (`gh attestation verify`); manual tag-input dispatch; default
+  `GITHUB_TOKEN` (long-lived PAT dropped).
+- **Context safety** — `getPublisher`/`getSubscriber` return
+  `error.PubSubNotConfigured` instead of a bare return in a non-void
+  function; `getUsername`/`getAuthClaims`/`getAuthKey` share one
+  convention (`orelse return null`); `init`/`initCli` share `initHandles`.
+- **Datasource fixes** — Postgres: comptime `?` → `$1..$n` placeholder
+  translation for pgz; Redis pub/sub: keep the full reader/writer wrappers
+  alive (the `.interface` copies detached from their `@fieldParentPtr` and
+  panicked the first SUBSCRIBE read) and reuse the publish lock on the
+  reconnect-heal path.
+- **Deployment assets** — release Dockerfile, CI soak image, and the
+  `charts/zero` Helm chart.
+
 ## [0.5.4] — current main
 
 Requires **Zig 0.17.0+** (hard cut; does not build on 0.16.x). 
@@ -49,7 +76,9 @@ Full detail in [RELEASE_NOTES_0.5.4](https://zerofmk.in/release-notes.html).
 
 ## [0.5.0]
 
-- Bump to Zig 0.16 support.
+- Bump to Zig 0.16 support. Note: the 0.0.3 → 0.5.0 jump was
+  toolchain-driven, not a year of features — the 0.5.x line tracks the
+  framework maturing against a moving Zig, not feature volume.
 
 ## [0.0.3] — stable-0.15.2 branch
 
