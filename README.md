@@ -9,6 +9,7 @@
       <th style="padding: 12px; border: 1px solid #ddd;">Coverage</th>
       <th style="padding: 12px; border: 1px solid #ddd;">Stability</th>
       <th style="padding: 12px; border: 1px solid #ddd;">Build Status</th>
+      <th style="padding: 12px; border: 1px solid #ddd;">OpenSSF</th>
     </tr>
     <tr style="text-align: center;">
       <td style="padding: 12px; border: 1px solid #ddd;"><a href="https://zerofmk.in">zerofmk.in</a></td>
@@ -16,6 +17,7 @@
       <td style="padding: 12px; border: 1px solid #ddd;"><img src="https://img.shields.io/badge/Coverage-89%25-green" alt="Coverage"></td>
       <td style="padding: 12px; border: 1px solid #ddd;"><a href="https://im-ng.github.io/zero-extended/"><img src="https://img.shields.io/badge/soak_%2B_chaos_tests-13_services-green" alt="Soak and chaos tests"></a></td>
       <td style="padding: 12px; border: 1px solid #ddd;"><a href="https://github.com/im-ng/zero/workflows/CI/badge.svg"><img src="https://github.com/im-ng/zero/workflows/CI/badge.svg" alt="Build Status"></a></td>
+      <td style="padding: 12px; border: 1px solid #ddd;"><a href="https://api.securityscorecards.dev/projects/github.com/im-ng/zero"><img src="https://api.securityscorecards.dev/projects/github.com/im-ng/zero/badge" alt="OpenSSF Scorecard"></a></td>
     </tr>
   </table>
 </p>
@@ -99,13 +101,12 @@ Install a specific version:
 sh install.sh v0.5.3
 ```
 
-The prebuilt binary dynamically links libc plus `librdkafka` and OpenSSL
-(`libssl`/`libcrypto`). If `zero --version` fails with a missing shared library,
-install them:
+The prebuilt binary is the migrator CLI. It dynamically links libc only —
+no OpenSSL, no librdkafka. If `zero --version` fails with a missing shared
+library, check your glibc version:
 
 ```bash
-apt install librdkafka-dev libssl-dev   # Debian/Ubuntu
-brew install rdkafka openssl            # macOS
+apt install libc6   # Debian/Ubuntu
 ```
 
 `duckdb` is only needed for `zero migrator` and DuckDB-backed features:

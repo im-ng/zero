@@ -18,8 +18,10 @@ on:
         required: true
         type: string
 
+# Least privilege: jobs run read-only by default; only the release job, which
+# publishes assets to the GitHub Release, gets `contents: write`.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -35,12 +37,12 @@ jobs:
             short: aarch64-linux
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ inputs.tag || github.ref }}
 
       - name: Set up Zig 0.17.0
-        uses: mlugg/setup-zig@v2
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: "0.17.0"
 
@@ -53,13 +55,13 @@ jobs:
       - name: Build and package
         run: |
           set -euo pipefail
-          zig build -Dkafka=false -Dduckdb=false --release=fast
+          zig build -Dkafka=false -Dduckdb=false --release=fast -Dtarget="${{ matrix.target }}" -Dcpu=baseline
           mkdir -p dist
           tar -czf "dist/zero-${{ matrix.short }}.tar.gz" -C zig-out/bin zero
           sha256sum "dist/zero-${{ matrix.short }}.tar.gz" > "dist/zero-${{ matrix.short }}.tar.gz.sha256"
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: zero-${{ matrix.short }}
           path: dist/*
@@ -69,12 +71,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ inputs.tag || github.ref }}
 
       - name: Set up Zig 0.17.0
-        uses: mlugg/setup-zig@v2
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: "0.17.0"
 
@@ -87,7 +89,7 @@ jobs:
         run: ./scripts/gen-sbom.sh
 
       - name: Upload SBOM artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: zero-sbom
           path: final-sbom.json
@@ -96,9 +98,16 @@ jobs:
     name: Create GitHub Release
     needs: [build, sbom]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      # `id-token` signs the attestation with a short-lived Sigstore certificate;
+      # `attestations` stores it in the repo's attestation feed, so downloads can
+      # be verified with `gh attestation verify <artifact> -R im-ng/zero`.
+      id-token: write
+      attestations: write
     steps:
       - name: Download all artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: dist
 
@@ -109,8 +118,15 @@ jobs:
           find dist -type f -exec cp {} assets/ \;
           ls -la assets
 
+      - name: Attest release artifacts
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            assets/*.tar.gz
+            assets/final-sbom.json
+
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
           files: assets/*

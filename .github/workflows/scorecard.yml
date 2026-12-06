@@ -1,0 +1,54 @@
+name: Scorecard
+
+# Public supply-chain posture check: the OpenSSF Scorecard publishes a score
+# badge and uploads its findings to code scanning. Runs weekly, whenever a
+# branch protection rule changes, and on pushes to main.
+on:
+  branch_protection_rule:
+  schedule:
+    - cron: "15 6 * * 2"
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+jobs:
+  analysis:
+    name: Scorecard analysis
+    runs-on: ubuntu-latest
+    permissions:
+      # `id-token` lets the action sign its results with a short-lived Sigstore
+      # certificate. `security-events` uploads the SARIF report to code
+      # scanning. The rest are the read scopes the checks inspect.
+      security-events: write
+      id-token: write
+      contents: read
+      actions: read
+      issues: read
+      pull-requests: read
+      checks: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Run Scorecard analysis
+        uses: ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.6.0
+        with:
+          results_file: results.sarif
+          results_format: sarif
+          publish_results: true
+
+      - name: Upload results artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sarif-results
+          path: results.sarif
+          retention-days: 5
+
+      - name: Upload to code scanning
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: results.sarif

@@ -18,18 +18,18 @@ jobs:
     runs-on: ubuntu-latest
     # The image ships awk/jq and Zig 0.17.0 — no runtime install steps needed.
     container:
-      image: imng/zero-kcov:0.3.6
+      image: imng/zero-kcov:0.3.6@sha256:7e20a30c3e398061fc6fca6994ca9f34ca8ce7e154112462bd883ab0d51aaf50
       options: --security-opt seccomp=unconfined
 
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Generate SBOM
         run: ./scripts/gen-sbom.sh
 
       - name: Upload SBOM artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: zig-application-sbom
           path: final-sbom.json
