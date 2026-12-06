@@ -54,27 +54,19 @@ pub const Context = struct {
     /// downstream calls. Null when no baggage header was present.
     baggage: ?root.baggage.Baggage = null,
 
-    /// initialize context
-    pub fn init(
-        allocator: std.mem.Allocator,
-        container: *root.container,
-        req: ?*httpz.Request,
-        res: *httpz.Response,
-    ) !Context {
-        var c = Context{
-            .allocator = allocator,
-            .container = container,
-            .io = container.io,
-            .request = req,
-            .response = res,
-        };
-
+    /// Shared wiring used by both `init` (HTTP request) and `initCli` (CLI /
+    /// cron / pub/sub): the per-request SQL session and the optional service
+    /// handles. Keeping it in one place means the two entry points cannot
+    /// drift apart — a shared Postgres datasource here would let two
+    /// concurrent handlers share a transaction connection.
+    fn initHandles(c: *Context) !void {
+        const container = c.container;
         if (container.SQL != null) {
             // Postgres: hand each request its own session that borrows the
             // shared (thread-safe) connection pool but isolates transaction_conn
             // /lastId/rows so concurrent requests can't share a transaction or
             // clobber each other's last-insert-id.
-            const session = try root.SQL.createSession(allocator, container.SQL.?);
+            const session = try root.SQL.createSession(c.allocator, container.SQL.?);
             c.SQL = root.Datasource.init(
                 session,
                 .postgres,
@@ -83,15 +75,15 @@ pub const Context = struct {
             );
         } else if (container.MySQL != null) {
             // MySQL: same per-request session model as Postgres. Each request
-            // borrows a pooled connection (pinned for transactions) so concurrent
-            // requests never share a socket or a transaction.
-            const session = try root.MySQL.createSession(allocator, container.MySQL.?);
+            // borrows a pooled connection (pinned for transactions) so
+            // concurrent requests never share a socket or a transaction.
+            const session = try root.MySQL.createSession(c.allocator, container.MySQL.?);
             c.SQL = root.Datasource.init(session, .mysql, container.datasource.breaker, container.metricz);
         } else if (container.SQLite != null) {
             // SQLite has a real connection pool now: each request borrows a
             // connection per call, so WAL readers run alongside a writer and
             // last-id/rows state stays isolated to this session.
-            const session = try root.SQLite.createSession(allocator, container.SQLite.?);
+            const session = try root.SQLite.createSession(c.allocator, container.SQLite.?);
             c.SQL = root.Datasource.init(
                 session,
                 .sqlite,
@@ -109,42 +101,51 @@ pub const Context = struct {
         if (container.defaultKV) |kv| {
             c.KV = kv;
         }
-
         if (container.Timeseries) |ts| {
             c.Timeseries = ts;
         }
-
         if (container.Search) |s| {
             c.Search = s;
         }
-
         if (container.NoSQL) |n| {
             c.NoSQL = n;
         }
-
         if (container.Graph) |g| {
             c.Graph = g;
         }
-
         if (container.defaultFileStore) |fs| {
             c.FileStore = fs;
         }
-
         if (container.mqtt) |pb| {
             c.MQ = pb;
         }
-
         if (container.Kafka) |k| {
             c.KF = k;
         }
-
         if (container.Nats) |n| {
             c.NATS = n;
         }
-
         if (container.pubSub) |ps| {
             c.pubsub = ps;
         }
+    }
+
+    /// initialize context
+    pub fn init(
+        allocator: std.mem.Allocator,
+        container: *root.container,
+        req: ?*httpz.Request,
+        res: *httpz.Response,
+    ) !Context {
+        var c = Context{
+            .allocator = allocator,
+            .container = container,
+            .io = container.io,
+            .request = req,
+            .response = res,
+        };
+
+        try c.initHandles();
 
         c.otel_span = otel.currentSpan();
 
@@ -169,62 +170,7 @@ pub const Context = struct {
             .params = std.StringHashMap([]const u8).init(allocator),
         };
 
-        // Mirror `init` exactly. A shared Postgres datasource here would let two
-        // concurrent cron or pub/sub handlers share a transaction connection.
-        if (container.SQL != null) {
-            const session = try root.SQL.createSession(allocator, container.SQL.?);
-            c.SQL = root.Datasource.init(
-                session,
-                .postgres,
-                container.datasource.breaker,
-                container.metricz,
-            );
-        } else if (container.MySQL != null) {
-            const session = try root.MySQL.createSession(allocator, container.MySQL.?);
-            c.SQL = root.Datasource.init(session, .mysql, container.datasource.breaker, container.metricz);
-        } else if (container.SQLite != null) {
-            const session = try root.SQLite.createSession(allocator, container.SQLite.?);
-            c.SQL = root.Datasource.init(
-                session,
-                .sqlite,
-                container.datasource.breaker,
-                container.metricz,
-            );
-        } else if (container.DuckDB != null or container.ClickHouse != null or
-            container.DuckGres != null)
-        {
-            c.SQL = container.datasource;
-        }
-        if (container.defaultKV) |kv| {
-            c.KV = kv;
-        }
-        if (container.Timeseries) |ts| {
-            c.Timeseries = ts;
-        }
-        if (container.Search) |s| {
-            c.Search = s;
-        }
-        if (container.NoSQL) |n| {
-            c.NoSQL = n;
-        }
-        if (container.Graph) |g| {
-            c.Graph = g;
-        }
-        if (container.defaultFileStore) |fs| {
-            c.FileStore = fs;
-        }
-        if (container.mqtt) |pb| {
-            c.MQ = pb;
-        }
-        if (container.Kafka) |k| {
-            c.KF = k;
-        }
-        if (container.Nats) |n| {
-            c.NATS = n;
-        }
-        if (container.pubSub) |ps| {
-            c.pubsub = ps;
-        }
+        try c.initHandles();
 
         return c;
     }
@@ -301,12 +247,18 @@ pub const Context = struct {
     /// `defer req.arena.destroy(&ctx)`, which destroyed the on-stack `ctx` value
     /// through the arena
     pub fn cleanup(self: *Context) void {
-        // const has_sql = self.container.SQL != null or self.container.MySQL != null or
-        // self.container.SQLite != null or self.container.DuckDB != null or
-        // self.container.ClickHouse != null or self.container.DuckGres != null;
-        // if (has_sql) {
-        //     self.SQL.rollback();
-        // }
+        // An open transaction would otherwise leak its pinned pool connection:
+        // the per-request SQL session is freed when the request arena resets,
+        // so `transaction_conn` is never released and the server-side
+        // transaction stays open until it times out. `rollback` is a no-op
+        // when no transaction is active; `has_sql` guards the case where no
+        // datasource is wired (an undefined `self.SQL` must not be touched).
+        const has_sql = self.container.SQL != null or self.container.MySQL != null or
+            self.container.SQLite != null or self.container.DuckDB != null or
+            self.container.ClickHouse != null or self.container.DuckGres != null;
+        if (has_sql) {
+            self.SQL.rollback();
+        }
         if (self.baggage) |*b| {
             b.deinit();
             self.baggage = null;
@@ -354,37 +306,27 @@ pub const Context = struct {
         self.container.otel.endSpan(sp);
     }
 
-    /// returns basic auth username claim
+    /// Returns the basic auth username, or `null` when the request carries no
+    /// auth header — distinct from an authenticated but empty username.
     pub fn getUsername(self: *Context) !?[]const u8 {
-        if (self.request) |r| {
-            if (r.header(constants.AUTH_HEADER)) |header| {
-                return try self.container.authProvider.retrieveUserName(
-                    self.allocator,
-                    header,
-                );
-            }
-        }
-
-        return "";
+        const req = self.request orelse return null;
+        const header = req.header(constants.AUTH_HEADER) orelse return null;
+        return try self.container.authProvider.retrieveUserName(self.allocator, header);
     }
 
-    /// returns basic auth claim
+    /// Returns the parsed basic auth claims, or `null` when there is no request
+    /// or auth header. Guards instead of `.?` so a missing header is a clean
+    /// `null`, not a panic.
     pub fn getAuthClaims(self: *Context) !?jwtClaims {
-        return try self.container.authProvider.retrieveClaims(
-            self.allocator,
-            (self.request.?.header(constants.AUTH_HEADER)).?,
-        );
+        const req = self.request orelse return null;
+        const header = req.header(constants.AUTH_HEADER) orelse return null;
+        return try self.container.authProvider.retrieveClaims(self.allocator, header);
     }
 
-    /// returns api key claim
+    /// Returns the api key, or `null` when the request carries no api-key header.
     pub fn getAuthKey(self: *Context) !?[]const u8 {
-        if (self.request) |r| {
-            if (r.header(constants.APIKEY_HEADER)) |header| {
-                return header;
-            }
-        }
-
-        return "";
+        const req = self.request orelse return null;
+        return req.header(constants.APIKEY_HEADER);
     }
 
     /// returns registered http service
@@ -526,22 +468,16 @@ pub const Context = struct {
         return true;
     }
 
-    /// retrieves registered pubsub client
-    pub fn getPublisher(self: *Context) *root.PubSub {
-        if (self.container.pubSub == null) {
-            self.container.log.Err(self.allocator, "no pubsub client initialized");
-            return;
-        }
-        return self.container.pubSub.?;
+    /// retrieves registered pubsub client, or `error.PubSubNotConfigured` when
+    /// no pub/sub backend is configured (check `getPubSubAvailability` first).
+    pub fn getPublisher(self: *Context) !*root.PubSub {
+        return self.container.pubSub orelse error.PubSubNotConfigured;
     }
 
-    /// retrieve registered pubsub subscriber client
+    /// retrieves registered pub/sub subscriber client, or
+    /// `error.PubSubNotConfigured` when no pub/sub backend is configured.
     pub fn getSubscriber(self: *Context) !*root.PubSub {
-        if (self.container.pubSub == null) {
-            self.container.log.Err(self.allocator, "no pubsub client initialized");
-            return;
-        }
-        return self.container.pubSub.?;
+        return self.container.pubSub orelse error.PubSubNotConfigured;
     }
 
     /// packs response in custom json to respond

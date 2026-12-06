@@ -4,7 +4,6 @@ const build_options = @import("build_options");
 const EnvMap = std.process.Environ.Map;
 
 const App = @This();
-const Self = @This();
 const httpz = root.httpz;
 const Context = root.Context;
 const constants = root.constants;
@@ -263,7 +262,7 @@ pub fn newCmd(allocator: std.mem.Allocator, io: std.Io, em: *EnvMap) !*App {
 /// Frees the bootstrap arena backing. Call only after all framework
 /// subsystems have been torn down (end of `run`), since the container's maps and
 /// other bootstrap singletons live inside that region.
-pub fn deinit(self: *Self) void {
+pub fn deinit(self: *App) void {
     self.allocator.free(self.bootstrap_backing);
 }
 
@@ -273,7 +272,7 @@ pub fn deinit(self: *Self) void {
 /// afterwards. Idempotent guards on optional subsystems mean it is also correct
 /// for the CLI path, where the HTTP/metrics servers and pub/sub threads were
 /// never started.
-pub fn destroy(self: *Self) void {
+pub fn destroy(self: *App) void {
     if (self.metriczThread) |mthread| {
         self.metriczServer.stop();
         mthread.join();
@@ -300,7 +299,7 @@ pub fn destroy(self: *Self) void {
     self.allocator.destroy(self);
 }
 
-fn getLogLevel(_: *Self, level: []const u8) u8 {
+fn getLogLevel(_: *App, level: []const u8) u8 {
     if (std.mem.eql(u8, level, "debug")) {
         return 0;
     } else if (std.mem.eql(u8, level, "info")) {
@@ -451,7 +450,7 @@ pub fn logLevelName(level: u8) []const u8 {
 
 /// Hot-reloads the log level at runtime without a restart. Returns `false` if
 /// `level` is not a recognized name (the current level is left unchanged).
-pub fn setLogLevel(self: *Self, level: []const u8) bool {
+pub fn setLogLevel(self: *App, level: []const u8) bool {
     const v = parseLogLevel(level) orelse return false;
     self.log.logLevel = v;
     return true;
@@ -480,7 +479,7 @@ fn remoteLogLevelSync(ctx: *root.Context) !void {
 /// a cron job that fetches the remote level every `REMOTE_LOG_REFRESH_INTERVAL` seconds
 /// (default 30) and adjusts the in-process log level. No-op when the URL is unset, so
 /// the feature is opt-in via config and never exposes an endpoint on this service.
-pub fn startRemoteLogLevel(self: *Self) !void {
+pub fn startRemoteLogLevel(self: *App) !void {
     const url = self.config.getOrDefault("REMOTE_LOG_URL", "");
     if (url.len == 0) return;
 
@@ -510,7 +509,7 @@ fn remoteLogServiceGet(ctx: *root.Context) !void {
     try ctx.json(.{ .id = id, .level = level });
 }
 
-pub fn onStartup(self: *Self, hook: fn (*root.Context) anyerror!void) void {
+pub fn onStartup(self: *App, hook: fn (*root.Context) anyerror!void) void {
     self.startupHook = &hook;
 }
 
@@ -522,7 +521,7 @@ pub fn onStartup(self: *Self, hook: fn (*root.Context) anyerror!void) void {
 /// the handshake so the caller can send a subscribe/login frame. Returns the client
 /// so the caller can wire it into `userdata` (e.g. to reply to heartbeats).
 pub fn addWebsocketClient(
-    self: *Self,
+    self: *App,
     name: []const u8,
     url: []const u8,
     opts: wsclient.Options,
@@ -547,11 +546,11 @@ pub fn addWebsocketClient(
 
 /// Returns the metrics registry so apps can register custom counters, gauges,
 /// and histograms that are exposed on the `/metrics` endpoint.
-pub fn Metric(self: *Self) *root.metricz {
+pub fn Metric(self: *App) *root.metricz {
     return self.container.metricz;
 }
 
-fn runStartupHooks(self: *Self) !void {
+fn runStartupHooks(self: *App) !void {
     if (self.startupHook == null) {
         return;
     }
@@ -581,7 +580,7 @@ fn runStartupHooks(self: *Self) !void {
     }
 }
 
-fn printPid(self: *Self) !void {
+fn printPid(self: *App) !void {
     const appName = self.config.getOrDefault("APP_NAME", "NA");
     var buffer: []u8 = undefined;
     buffer = try self.container.allocator.alloc(u8, 100);
@@ -590,7 +589,7 @@ fn printPid(self: *Self) !void {
     self.container.allocator.free(buffer);
 }
 
-fn prepareDefaultRoutes(self: *Self) !void {
+fn prepareDefaultRoutes(self: *App) !void {
     // register live and health check routes
     self.httpServer.router.get(constants.LIVE_PATH, live, .{});
     self.httpServer.router.get(constants.HEALTH_PATH, health, .{});
@@ -614,7 +613,7 @@ fn prepareDefaultRoutes(self: *Self) !void {
     // add open api spec if available
 }
 
-pub fn run(self: *Self) !void {
+pub fn run(self: *App) !void {
     // run startup hooks
     try self.runStartupHooks();
 
@@ -701,7 +700,7 @@ pub fn run(self: *Self) !void {
     self.destroy();
 }
 
-fn startPubSubSubscriptions(self: Self) !void {
+fn startPubSubSubscriptions(self: App) !void {
     if (self.container.mqtt) |pubsub| {
         self.container.log.info("starting mqtt subscriptions");
         try pubsub.startSubscription();
@@ -727,7 +726,7 @@ fn startPubSubSubscriptions(self: Self) !void {
     }
 }
 
-fn startShutdownHandler(_: Self) !void {
+fn startShutdownHandler(_: App) !void {
     // interrupt signal
     std.posix.sigaction(std.posix.SIG.INT, &.{
         .handler = .{ .handler = shutdown },
@@ -753,20 +752,20 @@ fn shutdown(_: std.c.SIG) callconv(.c) void {
 /// Programmatic shutdown for an embedder. Runs on a normal thread, so ordinary
 /// teardown is allowed. If `run()` is active it observes the flag and stops the
 /// HTTP listener; a CLI app has no listener to stop.
-pub fn shutdownApp(self: *Self) void {
+pub fn shutdownApp(self: *App) void {
     shutdown_requested.store(true, .monotonic);
     if (self.cronz) |cronz| {
         cronz.stop();
     }
 }
 
-fn startMetricsServer(self: *Self) !void {
+fn startMetricsServer(self: *App) !void {
     self.log.debug("metrics server is initialized");
     self.metriczThread = try self.metriczServer.Run();
     self.log.debug("metrics server started");
 }
 
-pub fn prepareHttpServer(self: Self) !std.Thread {
+pub fn prepareHttpServer(self: App) !std.Thread {
     const buffer: []u8 = try self.container.allocator.alloc(u8, 100);
     const msg = try std.fmt.bufPrint(buffer, "Starting server on port: {d}", .{self.httpServer.port});
     self.container.log.info(msg);
@@ -1075,14 +1074,14 @@ pub fn startup(ctx: *Context) !void {
 /// Registers a custom health check surfaced by `GET /.well-known/health`.
 /// `check` must return normally when the component is healthy and error
 /// otherwise; it receives the app `container` so it can probe datasources.
-pub fn addHealthCheck(self: Self, name: []const u8, check: *const fn (*root.container) anyerror!void) !void {
+pub fn addHealthCheck(self: App, name: []const u8, check: *const fn (*root.container) anyerror!void) !void {
     try self.container.addHealthCheckEntry(name, check);
 }
 
 /// Loads RBAC rules from the `RBAC_CONFIG` env var, parsed as JSON in the
 /// endpoint-rule format (see `rbacFromJson`). Only the JSON notation is
 /// supported — there is no `RBAC_ROLE_*` env-var form.
-pub fn rbacFromEnv(self: *Self) !void {
+pub fn rbacFromEnv(self: *App) !void {
     const json_config = self.container.config.getOrDefault("RBAC_CONFIG", "");
     if (json_config.len > 0) {
         try self.rbacFromJson(json_config);
@@ -1092,7 +1091,7 @@ pub fn rbacFromEnv(self: *Self) !void {
 /// Parses RBAC rules from a JSON string in the endpoint-rule format:
 /// `{"permissions":[...],"endpoint":"...","methods":[...],"exempt":bool}`,
 /// accepted as a single object or an array of such objects.
-pub fn rbacFromJson(self: *Self, json_config: []const u8) !void {
+pub fn rbacFromJson(self: *App, json_config: []const u8) !void {
     if (self.container.rbac == null) {
         self.container.rbac = try self.container.allocator.create(root.rbac.RBAC);
         self.container.rbac.?.* = root.rbac.RBAC.init(self.container.allocator);
@@ -1101,7 +1100,7 @@ pub fn rbacFromJson(self: *Self, json_config: []const u8) !void {
 }
 
 /// Reads a JSON RBAC config from `path` (see `rbacFromJson` for the schema).
-pub fn rbacFromJsonFile(self: *Self, path: []const u8) !void {
+pub fn rbacFromJsonFile(self: *App, path: []const u8) !void {
     const buf = std.fs.cwd().readFileAlloc(self.container.allocator, path, 1 << 20) catch {
         return root.rbac.RbacError.InvalidRbacConfig;
     };
@@ -1109,27 +1108,27 @@ pub fn rbacFromJsonFile(self: *Self, path: []const u8) !void {
     try self.rbacFromJson(buf);
 }
 
-pub fn addWebsocket(self: Self, handler: *const fn (*root.Context) anyerror!void) !void {
+pub fn addWebsocket(self: App, handler: *const fn (*root.Context) anyerror!void) !void {
     self.httpServer.router.get("/ws", handler, .{});
 }
 
-pub fn get(self: Self, path: []const u8, handler: *const fn (*root.Context) anyerror!void) !void {
+pub fn get(self: App, path: []const u8, handler: *const fn (*root.Context) anyerror!void) !void {
     self.httpServer.router.get(path, handler, .{});
 }
 
-pub fn post(self: Self, path: []const u8, handler: *const fn (*root.Context) anyerror!void) !void {
+pub fn post(self: App, path: []const u8, handler: *const fn (*root.Context) anyerror!void) !void {
     self.httpServer.router.post(path, handler, .{});
 }
 
-pub fn put(self: Self, path: []const u8, handler: *const fn (*root.Context) anyerror!void) !void {
+pub fn put(self: App, path: []const u8, handler: *const fn (*root.Context) anyerror!void) !void {
     self.httpServer.router.put(path, handler, .{});
 }
 
-pub fn patch(self: Self, path: []const u8, handler: *const fn (*root.Context) anyerror!void) !void {
+pub fn patch(self: App, path: []const u8, handler: *const fn (*root.Context) anyerror!void) !void {
     self.httpServer.router.patch(path, handler, .{});
 }
 
-pub fn delete(self: Self, path: []const u8, handler: *const fn (*root.Context) anyerror!void) !void {
+pub fn delete(self: App, path: []const u8, handler: *const fn (*root.Context) anyerror!void) !void {
     self.httpServer.router.delete(path, handler, .{});
 }
 
@@ -1138,7 +1137,7 @@ pub fn delete(self: Self, path: []const u8, handler: *const fn (*root.Context) a
 /// enforced the RFC's Content-Type rules (400 missing / 415 unsupported).
 /// Routing reuses httpz's `_other` method map, so no `Method` enum change is
 /// needed.
-pub fn query(self: *Self, path: []const u8, handler: *const fn (*root.Context) anyerror!void) !void {
+pub fn query(self: *App, path: []const u8, handler: *const fn (*root.Context) anyerror!void) !void {
     self.httpServer.router.tryMethod("QUERY", path, handler, .{});
 }
 
@@ -1146,7 +1145,7 @@ pub fn query(self: *Self, path: []const u8, handler: *const fn (*root.Context) a
 /// `query_root`/`mutation_root` are resolver instances (plain Zig structs whose
 /// fields are constant values or `fn(*Context, Args) !T` resolvers). They must
 /// outlive the request (e.g. global `var` instances).
-pub fn graphql(self: *Self, comptime path: []const u8, comptime Query: type, comptime Mutation: ?type, query_root: *const Query, mutation_root: ?*const anyopaque) !void {
+pub fn graphql(self: *App, comptime path: []const u8, comptime Query: type, comptime Mutation: ?type, query_root: *const Query, mutation_root: ?*const anyopaque) !void {
     self.container.graphql_query = query_root;
 
     self.container.graphql_mutation = mutation_root;
@@ -1168,7 +1167,7 @@ fn makeGraphQLHandler(comptime Query: type, comptime Mutation: ?type) *const fn 
     return &Impl.handle;
 }
 
-pub fn addMigration(self: *Self, key: []const u8, m: *const migrate) !void {
+pub fn addMigration(self: *App, key: []const u8, m: *const migrate) !void {
     // The migration registry owns its key copy: `map.put` stores the slice by
     // pointer, so dup it into the container allocator. Otherwise the caller's
     // buffer (e.g. the 256-byte slice from `utils.toStringFromInt`) would be both
@@ -1179,7 +1178,7 @@ pub fn addMigration(self: *Self, key: []const u8, m: *const migrate) !void {
     try self.migrations.map.put(owned, m);
 }
 
-pub fn runMigrations(self: *Self) !void {
+pub fn runMigrations(self: *App) !void {
     self.migrations.run() catch |err| switch (err) {
         error.InvalidCharacter => {
             std.debug.print("{any}", .{err});
@@ -1191,7 +1190,7 @@ pub fn runMigrations(self: *Self) !void {
     };
 }
 
-pub fn addHttpService(self: *Self, name: []const u8, address: []const u8, opts: zeroClient.ServiceOptions) !void {
+pub fn addHttpService(self: *App, name: []const u8, address: []const u8, opts: zeroClient.ServiceOptions) !void {
     var resolved = zeroClient.fromEnv(self.container, name);
     if (opts.auth != null) {
         resolved.auth = opts.auth;
@@ -1211,7 +1210,7 @@ pub fn addHttpService(self: *Self, name: []const u8, address: []const u8, opts: 
     try self.container.registerZeroClient(service);
 }
 
-pub fn addCronJob(self: *Self, schedule: []const u8, name: []const u8, hook: fn (*root.Context) anyerror!void) !void {
+pub fn addCronJob(self: *App, schedule: []const u8, name: []const u8, hook: fn (*root.Context) anyerror!void) !void {
     if (self.cronz == null) {
         self.cronz = try Cronz.create(self.container);
     }
@@ -1222,7 +1221,7 @@ pub fn addCronJob(self: *Self, schedule: []const u8, name: []const u8, hook: fn 
 /// Register an opt-in transactional outbox. Creates the outbox table lazily and
 /// starts a background cron poller that publishes pending rows to the configured
 /// pub/sub backend. See `src/outbox.zig` for the pattern.
-pub fn addOutbox(self: *Self, opts: outbox.Options) !void {
+pub fn addOutbox(self: *App, opts: outbox.Options) !void {
     self.container.outbox_options = opts;
     const step = if (opts.poll_interval_minutes == 0) 1 else opts.poll_interval_minutes;
     var buf: [32]u8 = undefined;
@@ -1230,7 +1229,7 @@ pub fn addOutbox(self: *Self, opts: outbox.Options) !void {
     try self.addCronJob(schedule, "outbox-poll", outbox.outboxPoll);
 }
 
-pub fn addSubscription(self: *Self, topic: []const u8, hook: fn (*root.Context) anyerror!void) !void {
+pub fn addSubscription(self: *App, topic: []const u8, hook: fn (*root.Context) anyerror!void) !void {
     if (self.container.pubsub == null) {
         self.container.log.err("pubsub is disabled, topic subscription is not available.");
         return;
@@ -1242,7 +1241,7 @@ pub fn addSubscription(self: *Self, topic: []const u8, hook: fn (*root.Context) 
 /// expose it on the request context via `ctx.GetKVStore(name)`. The first store
 /// registered (or the Redis client auto-registered on connect) becomes the
 /// default `ctx.KV`.
-pub fn addKVStore(self: *Self, name: []const u8, backend: root.kvstore.Backend, opts: root.kvstore.Options) !void {
+pub fn addKVStore(self: *App, name: []const u8, backend: root.kvstore.Backend, opts: root.kvstore.Options) !void {
     const store = try root.kvstore.build(self.container, backend, opts);
     try self.container.kvStores.put(name, store);
     if (self.container.defaultKV == null) {
@@ -1250,7 +1249,7 @@ pub fn addKVStore(self: *Self, name: []const u8, backend: root.kvstore.Backend, 
     }
 }
 
-pub fn addFileStore(self: *Self, name: []const u8, backend: root.filestore.Backend, opts: root.filestore.Options) !void {
+pub fn addFileStore(self: *App, name: []const u8, backend: root.filestore.Backend, opts: root.filestore.Options) !void {
     const store = try root.filestore.build(self.container, backend, opts);
     if (self.container.fileStores.fetchRemove(name)) |old| {
         old.value.deinit(self.container.allocator);
@@ -1265,7 +1264,7 @@ pub fn addFileStore(self: *Self, name: []const u8, backend: root.filestore.Backe
 /// `DB_*`/`SQL_*` config) is always available as `ctx.SQL`; this adds an
 /// additional named one reachable via `ctx.GetSQL(name)` — for example a second
 /// Postgres cluster or a DuckDB analytics store alongside the primary.
-pub fn addSQL(self: *Self, name: []const u8, ds: root.Datasource) !void {
+pub fn addSQL(self: *App, name: []const u8, ds: root.Datasource) !void {
     try self.container.sqlStores.put(name, ds);
 }
 
@@ -1273,32 +1272,32 @@ pub fn addSQL(self: *Self, name: []const u8, ds: root.Datasource) !void {
 /// `PUBSUB_BACKEND`) is always available as `ctx.PubSub`; this adds an
 /// additional named one reachable via `ctx.GetPubSub(name)` (e.g. a second
 /// Kafka cluster or an MQTT broker alongside the primary).
-pub fn addPubSub(self: *Self, name: []const u8, ps: *root.PubSub) !void {
+pub fn addPubSub(self: *App, name: []const u8, ps: *root.PubSub) !void {
     try self.container.pubSubBackends.put(name, ps);
 }
 
 /// Register the time-series datasource backend (influxdb). Exposed on the request
 /// context as `ctx.Timeseries`.
-pub fn addTimeseries(self: *Self, backend: root.timeseriesInterface.Backend, opts: root.timeseriesInterface.Options) !void {
+pub fn addTimeseries(self: *App, backend: root.timeseriesInterface.Backend, opts: root.timeseriesInterface.Options) !void {
     self.container.Timeseries = try root.Timeseries.build(self.container, backend, opts);
 }
 
 /// Register the search datasource backend (solr). Exposed on the request context
 /// as `ctx.Search`.
-pub fn addSearch(self: *Self, backend: root.searchInterface.Backend, opts: root.searchInterface.Options) !void {
+pub fn addSearch(self: *App, backend: root.searchInterface.Backend, opts: root.searchInterface.Options) !void {
     self.container.Search = try root.Search.build(self.container, backend, opts);
 }
 
 /// Register the NoSQL datasource backend (cassandra). Exposed on the request
 /// context as `ctx.NoSQL`.
-pub fn addNoSQL(self: *Self, backend: root.nosqlInterface.Backend, opts: root.nosqlInterface.Options) !void {
+pub fn addNoSQL(self: *App, backend: root.nosqlInterface.Backend, opts: root.nosqlInterface.Options) !void {
     self.container.NoSQL = try root.NoSQL.build(self.container, backend, opts);
     self.container.nosql_backend = backend;
 }
 
 /// Register the Couchbase document backend over N1QL/HTTP and expose it on the
 /// request context as `ctx.NoSQL`. No `libcouchbase` C library required.
-pub fn addCouchbase(self: *Self, opts: root.nosqlInterface.Options) !void {
+pub fn addCouchbase(self: *App, opts: root.nosqlInterface.Options) !void {
     self.container.NoSQL = try root.NoSQL.build(self.container, .couchbase, opts);
     self.container.nosql_backend = .couchbase;
 }
@@ -1308,7 +1307,7 @@ pub fn addCouchbase(self: *Self, opts: root.nosqlInterface.Options) !void {
 /// `path` is empty an in-memory database is used.
 /// Register the columnar OLAP SQL backend (ClickHouse) over HTTP and expose it
 /// on the request context as `ctx.SQL`. No native driver / C library required.
-pub fn addClickhouse(self: *Self, url: []const u8, database: []const u8, opts: struct { user: ?[]const u8 = null, password: ?[]const u8 = null }) !void {
+pub fn addClickhouse(self: *App, url: []const u8, database: []const u8, opts: struct { user: ?[]const u8 = null, password: ?[]const u8 = null }) !void {
     const db = try root.ClickHouse.create(self.container.allocator, .{
         .url = url,
         .database = database,
@@ -1327,7 +1326,7 @@ pub fn addClickhouse(self: *Self, url: []const u8, database: []const u8, opts: s
     );
 }
 
-pub fn addDuckDB(self: *Self, path: []const u8) !void {
+pub fn addDuckDB(self: *App, path: []const u8) !void {
     if (comptime !build_options.duckdb) return error.FeatureDisabled;
     const db = try root.DuckDB.create(self.container.allocator, path);
     self.container.DuckDB = db;
@@ -1355,7 +1354,7 @@ pub fn addDuckDB(self: *Self, path: []const u8) !void {
 /// at `/assets` serves `/assets/logo.png` from `<dir>/logo.png`, and the mount
 /// root serves `index.html`. Resolved through the `/*` static catch-all, so
 /// explicit routes still win.
-pub fn addStaticFiles(self: *Self, prefix: []const u8, dir: []const u8) !void {
+pub fn addStaticFiles(self: *App, prefix: []const u8, dir: []const u8) !void {
     if (prefix.len == 0 or prefix[0] != '/') {
         self.container.log.err("static mount prefix must start with '/'");
         return error.InvalidStaticPrefix;
@@ -1375,11 +1374,11 @@ pub fn addStaticFiles(self: *Self, prefix: []const u8, dir: []const u8) !void {
 
 /// Registers list/get/create/update/delete REST handlers for struct `T`
 /// (see `zero.autocrud`).
-pub fn addRestHandlers(self: *Self, comptime T: type, comptime opts: root.AutoCrudOptions) !void {
+pub fn addRestHandlers(self: *App, comptime T: type, comptime opts: root.AutoCrudOptions) !void {
     return root.addRestHandlers(self, T, opts);
 }
 
-pub fn addKafkaSubscription(self: *Self, topic: []const u8, hook: fn (*root.Context) anyerror!void) !void {
+pub fn addKafkaSubscription(self: *App, topic: []const u8, hook: fn (*root.Context) anyerror!void) !void {
     if (self.container.Kafka == null) {
         self.container.log.err("pubsub is disabled, topic subscription is not available.");
         return;
@@ -1388,7 +1387,7 @@ pub fn addKafkaSubscription(self: *Self, topic: []const u8, hook: fn (*root.Cont
     try self.container.Kafka.?.addSubscriber(topic, hook);
 }
 
-pub fn addNatsSubscription(self: *Self, topic: []const u8, hook: fn (*root.Context) anyerror!void) !void {
+pub fn addNatsSubscription(self: *App, topic: []const u8, hook: fn (*root.Context) anyerror!void) !void {
     if (self.container.Nats == null) {
         self.container.log.err("pubsub is disabled, topic subscription is not available.");
         return;
@@ -1398,7 +1397,7 @@ pub fn addNatsSubscription(self: *Self, topic: []const u8, hook: fn (*root.Conte
 }
 
 /// Subscribe through the unified PubSub interface (backend-agnostic).
-pub fn addPubSubSubscription(self: *Self, topic: []const u8, hook: fn (*root.Context) anyerror!void) !void {
+pub fn addPubSubSubscription(self: *App, topic: []const u8, hook: fn (*root.Context) anyerror!void) !void {
     if (self.container.pubSub == null) {
         self.container.log.err("pubsub is disabled, topic subscription is not available.");
         return;
@@ -1408,7 +1407,7 @@ pub fn addPubSubSubscription(self: *Self, topic: []const u8, hook: fn (*root.Con
 }
 
 /// Subscribe to a Redis Pub/Sub channel (`PUBSUB_BACKEND=REDIS`).
-pub fn addRedisSubscription(self: *Self, topic: []const u8, hook: fn (*root.Context) anyerror!void) !void {
+pub fn addRedisSubscription(self: *App, topic: []const u8, hook: fn (*root.Context) anyerror!void) !void {
     if (self.container.Redis == null) {
         self.container.log.err("redis pubsub is disabled, topic subscription is not available.");
         return;
@@ -1417,7 +1416,7 @@ pub fn addRedisSubscription(self: *Self, topic: []const u8, hook: fn (*root.Cont
     try self.container.Redis.?.addSubscriber(topic, hook);
 }
 
-pub fn addOAuthKeyRefresher(self: *Self) anyerror!void {
+pub fn addOAuthKeyRefresher(self: *App) anyerror!void {
     if (self.httpServer.provider == null) {
         return;
     }
