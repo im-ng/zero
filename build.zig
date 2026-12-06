@@ -413,7 +413,16 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(&run_exe_tests.step);
     }
 
-    const binary = b.addExecutable(.{ .name = "zero", .root_module = module });
+    // The shipped `zero` binary is the migrator CLI only. It gets its own root
+    // module so the release build compiles from the pinned target query alone
+    // and links nothing beyond libc — no datasources, no OpenSSL, no Kafka.
+    const cli_module = b.createModule(.{
+        .root_source_file = b.path("src/cli_main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    const binary = b.addExecutable(.{ .name = "zero", .root_module = cli_module });
     const install_zero = b.addInstallArtifact(binary, .{});
     const zero_step = b.step("zero", "Build the zero CLI (./zig-out/bin/zero)");
     zero_step.dependOn(&install_zero.step);

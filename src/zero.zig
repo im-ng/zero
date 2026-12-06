@@ -177,5 +177,5 @@ pub const std_options: std.Options = .{
 
 pub fn main(init: std.process.Init) !void {
     utils.setIo(init.io);
-    return @import("cli.zig").run(init.minimal.args);
+    return @import("cli.zig").run(init.minimal.args, utils.io);
 }
