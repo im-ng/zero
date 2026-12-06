@@ -44,62 +44,70 @@ pub fn build(b: *std.Build) void {
 
     // OpenTelemetry SDK (alpha). The `sdk` module links libc itself; we also set
     // link_libc on the zero module so every consumer artifact links libc too.
-    const opentelemetry = b.dependency("opentelemetry", .{});
+    const opentelemetry = b.dependency("opentelemetry", .{ .target = target, .optimize = optimize });
     module.addImport("opentelemetry-sdk", opentelemetry.module("sdk"));
 
     // Cross-platform system-info (zf) powers the zsutil cpu/host/memory wrappers
-    const zf = b.dependency("zf", .{});
+    const zf = b.dependency("zf", .{ .target = target, .optimize = optimize });
     module.addImport("zf", zf.module("zf"));
 
     // protobuf` is re-exported by `zero` (the generated `*.pb.zig` structs do
     // `@import("zero").protobuf`). It must be wired into the module so the
     // `zero-proto` (and any protobuf) example compiles.
+    // protobuf is also instantiated inside the opentelemetry dependency with
+    // default args; passing different args here creates a second instance of
+    // the same package, and 0.17 rejects one file in two modules. Until the
+    // vendored opentelemetry forwards its target, protobuf must stay native.
+    // It is not linked into the release CLI, so release artifacts stay
+    // portable regardless.
     const protobuf = b.dependency("protobuf", .{});
     module.addImport("protobuf", protobuf.module("protobuf"));
 
     const pgz = if (builtin.os.tag == .macos)
         b.dependency("pg", .{
+            .target = target,
+            .optimize = optimize,
             .openssl = true,
             .openssl_include_path = std.Build.LazyPath{ .cwd_relative = "/opt/homebrew/Cellar/openssl@4/4.1.0/include" },
             .openssl_lib_path = std.Build.LazyPath{ .cwd_relative = "/opt/homebrew/Cellar/openssl@4/4.1.0/lib" },
             .openssl_lib_name = "ssl",
         })
     else
-        b.dependency("pg", .{ .openssl = true });
+        b.dependency("pg", .{ .target = target, .optimize = optimize, .openssl = true });
 
     module.addImport("pg", pgz.module("pg"));
 
-    const httpz = b.dependency("httpz", .{});
+    const httpz = b.dependency("httpz", .{ .target = target, .optimize = optimize });
     module.addImport("httpz", httpz.module("httpz"));
 
-    const env = b.dependency("dotenv", .{});
+    const env = b.dependency("dotenv", .{ .target = target, .optimize = optimize });
     module.addImport("dotenv", env.module("dotenv"));
 
-    const zul = b.dependency("zul", .{});
+    const zul = b.dependency("zul", .{ .target = target, .optimize = optimize });
     module.addImport("zul", zul.module("zul"));
 
-    const rediz = b.dependency("okredis", .{});
+    const rediz = b.dependency("okredis", .{ .target = target, .optimize = optimize });
     module.addImport("rediz", rediz.module("okredis"));
 
-    const zdt = b.dependency("zdt", .{});
+    const zdt = b.dependency("zdt", .{ .target = target, .optimize = optimize });
     module.addImport("zdt", zdt.module("zdt"));
 
-    const regexp = b.dependency("regexp", .{});
+    const regexp = b.dependency("regexp", .{ .target = target, .optimize = optimize });
     module.addImport("regexp", regexp.module("regex"));
 
-    const mqttz = b.dependency("mqttz", .{});
+    const mqttz = b.dependency("mqttz", .{ .target = target, .optimize = optimize });
     module.addImport("mqttz", mqttz.module("mqttz"));
 
-    const jwt = b.dependency("zig_jwt", .{});
+    const jwt = b.dependency("zig_jwt", .{ .target = target, .optimize = optimize });
     module.addImport("jwt", jwt.module("zig-jwt"));
 
     const sqlite = b.dependency("sqlite", .{ .target = target, .optimize = optimize });
     module.addImport("sqlite", sqlite.module("sqlite"));
 
-    const nats = b.dependency("nats", .{});
+    const nats = b.dependency("nats", .{ .target = target, .optimize = optimize });
     module.addImport("nats", nats.module("nats"));
 
-    const graphql = b.dependency("graphql", .{});
+    const graphql = b.dependency("graphql", .{ .target = target, .optimize = optimize });
     module.addImport("graphql", graphql.module("graphql"));
 
     if (kafka_enabled) {
@@ -130,6 +138,9 @@ pub fn build(b: *std.Build) void {
 
     // System OpenSSL-backed TLS for the MongoDB/Cassandra datasources.
     const openssl_translator = @import("translate_c").Translator;
+    // Build-tool dependency: the translate-c executable runs on the HOST
+    // during the build, so it stays native even for cross-target compiles.
+    // The generated OpenSSL module itself gets `options.target` below.
     const openssl_dep = b.dependency("translate_c", .{});
     const openssl_mod = blk: {
         var t = openssl_translator.init(openssl_dep, .{
