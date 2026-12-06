@@ -1,5 +1,17 @@
 # AGENTS.md
 
+## NEVER commit (hard rule)
+
+Agents must **never** run `git commit`, `git push`, `git tag`, `git merge`,
+`git rebase`, or any command that writes to the repository's history or
+remotes. This includes amend, force variants, and tag creation.
+
+- Prepare all changes in the working tree only.
+- When the work is ready, provide the `git add` file list and a suggested
+  commit message. The maintainer runs it.
+- If the maintainer asks you to commit, restate this rule and wait for an
+  explicit, per-instance override in that message (e.g. "commit this time").
+
 ## Communication style
 
 When presenting changes, summaries, or any explanation to the user, follow `writing-style-guide.md`.

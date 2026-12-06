@@ -44,7 +44,13 @@ pub fn build(b: *std.Build) void {
 
     // OpenTelemetry SDK (alpha). The `sdk` module links libc itself; we also set
     // link_libc on the zero module so every consumer artifact links libc too.
-    const opentelemetry = b.dependency("opentelemetry", .{ .target = target, .optimize = optimize });
+    // opentelemetry declares a preferred optimize mode, so its build accepts
+    // a `-Drelease` bool rather than `-Doptimize`; map our mode onto it
+    // (non-Debug builds land on the dependency's preferred ReleaseSafe).
+    const opentelemetry = b.dependency("opentelemetry", .{
+        .target = target,
+        .release = optimize != .debug,
+    });
     module.addImport("opentelemetry-sdk", opentelemetry.module("sdk"));
 
     // Cross-platform system-info (zf) powers the zsutil cpu/host/memory wrappers
