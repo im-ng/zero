@@ -155,7 +155,7 @@ See [feature parity](https://zerofmk.in/parity) for the full roadmap.
 ## What's New in 0.5.4
 
 Zero 0.5.4 requires Zig 0.17.0. Full detail is in the
-[release notes](./RELEASE_NOTES_0.5.4.md).
+[release notes](https://zerofmk.in/release-notes.html).
 
 - **Zig 0.17**: `App.new(allocator, io, em)` passes the process I/O reactor into
   `container` and `Context`. Examples and build scripts moved to the new
@@ -166,7 +166,7 @@ Zero 0.5.4 requires Zig 0.17.0. Full detail is in the
   flag. All teardown runs on the main thread.
 
 - **Outbound deadlines**: `SERVICE_<NAME>_TIMEOUT_MS` is enforced. A stalled
-  downstream returns `error.RequestTimeout`. `PublishWithKey` carries a
+  downstream returns `error.RequestTimeout`. `publishWithKey` carries a
   partition key for Kafka. See [Resilience](https://zerofmk.in/resilience).
 
 - **SQLite pool and WAL**: Requests borrow a pooled connection and queue when
@@ -414,7 +414,7 @@ Build one-shot commands or long-running migrations without an HTTP server:
 ```zig
 pub fn main(init: std.process.Init) !void {
     const app = try zero.App.newCmd(allocator, init.io, init.environ_map);
-    try app.SubCommand("migrate", runMigration, .{ .description = "run migrations" });
+    try app.subCommand("migrate", runMigration, .{ .description = "run migrations" });
     try app.runCmd(init.minimal.args);
 }
 ```
@@ -423,7 +423,7 @@ See [CLI Mode](https://zerofmk.in/cli).
 
 ## Testing
 
-Handlers are plain functions over `*Context`, so they're trivial to unit test. The framework's own suite runs 130+ tests with coverage; the harness is documented in [Testing](https://zerofmk.in/testing):
+Handlers are plain functions over `*Context`, so they're trivial to unit test. The framework's own suite runs 230+ tests with coverage; the harness is documented in [Testing](https://zerofmk.in/testing):
 
 ```zig
 test "health responds ok" {
@@ -464,7 +464,7 @@ For stable work prefer the `v0.5.3` tag; `main` tracks the 0.17 experimental bas
 
 ```
 src/                  framework source (App, Context, container, datasource, pubsub, …)
-examples/             26 runnable example apps
+examples/             34 runnable example apps
 configs/.env          per-environment configuration
 static/               embedded swagger UI + framework assets
 build.zig             build wiring (test / integration / validation / bench)

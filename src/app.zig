@@ -19,8 +19,8 @@ const outbox = root.outbox;
 const wsclient = @import("wsclient.zig");
 
 /// Signature for a CLI subcommand handler. The handler uses `ctx` to access
-/// datasources (`ctx.SQL`, `ctx.Cache`, …), parsed flags (`ctx.Param`), the
-/// logger (`ctx.Logger` / `ctx.info`), and prints output via `ctx.println`.
+/// datasources (`ctx.SQL`, `ctx.KV`, …), parsed flags (`ctx.cliParam`), the
+/// logger (`ctx.logger` / `ctx.info`), and prints output via `ctx.println`.
 pub const CliHandler = *const fn (*root.Context) anyerror!void;
 
 /// Optional metadata for a subcommand.
@@ -62,7 +62,7 @@ cronz: ?*root.cronz = null,
 startupHook: ?*const fn (*root.Context) anyerror!void = null,
 reload_thread: ?std.Thread = null,
 
-/// Registered CLI subcommands (populated by `SubCommand` for `newCmd` apps).
+/// Registered CLI subcommands (populated by `subCommand` for `newCmd` apps).
 subcommands: std.StringHashMap(CliSubCommand) = undefined,
 
 /// Runtime allocator (request/response + datasource clients). Distinct from the
@@ -253,7 +253,7 @@ pub fn new(allocator: std.mem.Allocator, io: std.Io, em: *EnvMap) !*App {
 
 /// Create an application for command-line (non-HTTP) use. Everything is wired up
 /// (config, logging, container/datasources, migrations) but no HTTP server or
-/// metrics server is started. Register subcommands with `SubCommand` and invoke
+/// metrics server is started. Register subcommands with `subCommand` and invoke
 /// with `runCmd`.
 pub fn newCmd(allocator: std.mem.Allocator, io: std.Io, em: *EnvMap) !*App {
     return initBase(allocator, io, em);
@@ -338,8 +338,9 @@ pub fn parseLogLevel(level: []const u8) ?u8 {
 
 /// Register a CLI subcommand. `name` is the token the user passes after the
 /// program (e.g. `myapp migrate`). `handler` receives a `Context` whose
-/// `params` map holds parsed `--flag value` / `--flag=value` pairs.
-pub fn SubCommand(self: *App, name: []const u8, handler: CliHandler, opts: SubCommandOpts) !void {
+/// `params` map holds parsed `--flag value` / `--flag=value` pairs, which the
+/// handler reads with `ctx.cliParam`.
+pub fn subCommand(self: *App, name: []const u8, handler: CliHandler, opts: SubCommandOpts) !void {
     try self.subcommands.put(name, .{
         .name = name,
         .handler = handler,
@@ -546,7 +547,7 @@ pub fn addWebsocketClient(
 
 /// Returns the metrics registry so apps can register custom counters, gauges,
 /// and histograms that are exposed on the `/metrics` endpoint.
-pub fn Metric(self: *App) *root.metricz {
+pub fn metric(self: *App) *root.metricz {
     return self.container.metricz;
 }
 
@@ -1238,7 +1239,7 @@ pub fn addSubscription(self: *App, topic: []const u8, hook: fn (*root.Context) a
 }
 
 /// Register a named KV store backend (redis / nats_kv / memory / sqlite) and
-/// expose it on the request context via `ctx.GetKVStore(name)`. The first store
+/// expose it on the request context via `ctx.getKVStore(name)`. The first store
 /// registered (or the Redis client auto-registered on connect) becomes the
 /// default `ctx.KV`.
 pub fn addKVStore(self: *App, name: []const u8, backend: root.kvstore.Backend, opts: root.kvstore.Options) !void {
@@ -1262,16 +1263,17 @@ pub fn addFileStore(self: *App, name: []const u8, backend: root.filestore.Backen
 
 /// Register a named SQL datasource. The default datasource (wired from
 /// `DB_*`/`SQL_*` config) is always available as `ctx.SQL`; this adds an
-/// additional named one reachable via `ctx.GetSQL(name)` — for example a second
+/// additional named one reachable via `ctx.getSQL(name)` — for example a second
 /// Postgres cluster or a DuckDB analytics store alongside the primary.
 pub fn addSQL(self: *App, name: []const u8, ds: root.Datasource) !void {
     try self.container.sqlStores.put(name, ds);
 }
 
 /// Register a named pub/sub backend. The default backend (wired from
-/// `PUBSUB_BACKEND`) is always available as `ctx.PubSub`; this adds an
-/// additional named one reachable via `ctx.GetPubSub(name)` (e.g. a second
-/// Kafka cluster or an MQTT broker alongside the primary).
+/// `PUBSUB_BACKEND`) is available as `ctx.PubSub`, which fails every call with
+/// `error.PubSubNotConfigured` when none is configured. This adds an additional
+/// named one reachable via `ctx.getPubSub(name)` (e.g. a second Kafka cluster or
+/// an MQTT broker alongside the primary).
 pub fn addPubSub(self: *App, name: []const u8, ps: *root.PubSub) !void {
     try self.container.pubSubBackends.put(name, ps);
 }

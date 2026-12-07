@@ -29,10 +29,10 @@ pub fn main(init: std.process.Init) !void {
     // try app.addDuckDB(app.config.get("DUCKDB_PATH"));
 
     // Register subcommands. Flags passed after the command are parsed into
-    // ctx.params (e.g. `--name John` -> ctx.Param("name") == "John").
-    try app.SubCommand("seed", seed, .{ .description = "create + populate the demo table" });
-    try app.SubCommand("list", list, .{ .description = "list rows from the demo table" });
-    try app.SubCommand("greet", greet, .{ .description = "print a greeting (pass --name <who>)" });
+    // ctx.params (e.g. `--name John` -> ctx.cliParam("name") == "John").
+    try app.subCommand("seed", seed, .{ .description = "create + populate the demo table" });
+    try app.subCommand("list", list, .{ .description = "list rows from the demo table" });
+    try app.subCommand("greet", greet, .{ .description = "print a greeting (pass --name <who>)" });
 
     try app.runCmd(init.minimal.args);
     if (gpa.detectLeaks() > 0) {
@@ -70,6 +70,6 @@ pub fn list(ctx: *Context) !void {
 }
 
 pub fn greet(ctx: *Context) !void {
-    const name = ctx.Param("name") orelse "world";
+    const name = ctx.cliParam("name") orelse "world";
     ctx.println("hello, {s}!", .{name});
 }

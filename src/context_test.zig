@@ -73,7 +73,7 @@ test "context: xml writes application/xml body" {
     try testing.expectBody("<note><to>Zero</to></note>");
 }
 
-test "context: GetFile parses a multipart upload" {
+test "context: getFile parses a multipart upload" {
     const t = httpz.testing;
     var testing = t.init(.{ .request = .{ .max_multiform_count = 5 } });
     defer testing.deinit();
@@ -92,13 +92,13 @@ test "context: GetFile parses a multipart upload" {
     ctx.request = testing.req;
     ctx.response = testing.res;
 
-    const f = (try ctx.GetFile("file")).?;
+    const f = (try ctx.getFile("file")).?;
     try std.testing.expectEqualStrings("a.txt", f.filename);
     try std.testing.expectEqualStrings("hello file", f.data);
     try std.testing.expectEqual(@as(usize, 10), f.size);
 }
 
-test "context: File serves a local file as a download" {
+test "context: file serves a local file as a download" {
     const t = httpz.testing;
     var testing = t.init(.{});
     defer testing.deinit();
@@ -117,9 +117,64 @@ test "context: File serves a local file as a download" {
     ctx.request = testing.req;
     ctx.response = testing.res;
 
-    try ctx.File(path);
+    try ctx.file(path);
     try testing.expectStatusCode(.ok);
     try testing.expectHeader("content-disposition", "attachment; filename=\"serve.txt\"");
     try testing.expectHeader("content-type", "text/plain");
     try testing.expectBody("download me");
+}
+
+/// Minimal container with no backend wired, so `Context.init` takes the
+/// "nothing configured" path for every handle. Same shape as the mock container
+/// in `validation/memory_test.zig`.
+fn containerWithoutBackends() root.container {
+    return root.container{
+        .allocator = std.testing.allocator,
+        .appName = undefined,
+        .appVersion = undefined,
+        .log = undefined,
+        .config = undefined,
+        .metricz = undefined,
+        .authProvider = undefined,
+        .redis = null,
+        .rdz = null,
+        .SQL = null,
+        .SQLite = null,
+        .datasource = undefined,
+        .services = null,
+        .mqtt = null,
+        .Kafka = null,
+        .Nats = null,
+        .pubSub = null,
+    };
+}
+
+test "context: with no backend configured, handles are safe to touch" {
+    const t = httpz.testing;
+    var testing = t.init(.{});
+    defer testing.deinit();
+
+    var c = containerWithoutBackends();
+    var ctx = try Context.init(testing.arena, &c, testing.req, testing.res);
+
+    // SQL keeps its type and reports the missing backend, instead of reading an
+    // undefined backend pointer.
+    try std.testing.expectEqual(root.datasourceInterface.Dialect.none, ctx.SQL.dialect);
+    try std.testing.expectError(error.SQLNotConfigured, ctx.SQL.exec(&ctx, "SELECT 1", .{}));
+
+    // A backend that is not configured is null, not an undefined pointer.
+    try std.testing.expect(ctx.MQ == null);
+    try std.testing.expect(ctx.KF == null);
+    try std.testing.expect(ctx.NATS == null);
+
+    // PubSub keeps its type, like SQL, and reports the missing backend.
+    try std.testing.expectError(error.PubSubNotConfigured, ctx.PubSub.publish("orders", "{}"));
+    const Hook = struct {
+        fn hook(_: *Context) anyerror!void {}
+    };
+    try std.testing.expectError(error.PubSubNotConfigured, ctx.PubSub.subscribe("orders", Hook.hook));
+
+    // An HTTP request carries no CLI flags. The lookup must read a valid empty
+    // map and answer null.
+    try std.testing.expect(ctx.cliParam("name") == null);
 }

@@ -34,7 +34,7 @@ fn index(ctx: *Context) !void {
         \\ ==================================
         \\
         \\ Subscribed to topic "zero" (override PUBSUB_TOPIC or edit the call in
-        \\ main.zig) through the unified ctx.pubsub interface. The backend is
+        \\ main.zig) through the unified ctx.PubSub handle. The backend is
         \\ selected by PUBSUB_BACKEND in configs/.env (Kafka / MQTT / NATS).
         \\ Incoming messages are logged as they arrive.
     ;

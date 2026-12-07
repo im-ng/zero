@@ -64,18 +64,18 @@ pub const Job: type = struct {
         ctx.allocator.free(msg);
     }
 
-    pub fn getTick(_: *Job, now: DateTime) *const tick {
-        const yr: u16 = @as(u16, @intCast(now.year));
-        const t = &tick{
+    /// Current time as a value. Returning a pointer here would point at a stack
+    /// temporary: Debug passes by luck, ReleaseSafe reads garbage.
+    pub fn getTick(_: *Job, now: DateTime) tick {
+        return .{
             .sec = @as(u16, now.second),
             .min = @as(u16, now.minute),
             .hour = @as(u16, now.hour),
             .day = @as(u16, now.day),
             .month = @as(u16, now.month),
-            .year = yr,
+            .year = @as(u16, @intCast(now.year)),
             .dayOfWeek = @as(u16, now.weekdayNumber()),
         };
-        return t;
     }
 
     /// Frees the six schedule hash-map buffers. The `Job` value itself lives in

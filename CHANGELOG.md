@@ -22,6 +22,42 @@ CPU (the v0.5.4 binaries crashed with SIGILL on CPUs without AVX-512).
   `error.PubSubNotConfigured` instead of a bare return in a non-void
   function; `getUsername`/`getAuthClaims`/`getAuthKey` share one
   convention (`orelse return null`); `init`/`initCli` share `initHandles`.
+- **Breaking: public names are camelCase** — on `Context`, `Param` becomes
+  `cliParam`, `Logger` becomes `logger`, `File` becomes `file`, and the `Get…`
+  lookups become `getSQL`, `getKVStore`, `getFileStore`, `getPubSub`,
+  `getFile`, `getFileFromStore`, `saveFileToStore` and `deleteFileFromStore`.
+  On `App`, `SubCommand` becomes `subCommand` and `Metric` becomes `metric`.
+  On the pub/sub interface, `Publish`, `PublishWithKey` and `PublishRetrying`
+  become `publish`, `publishWithKey` and `publishRetrying`. There are no
+  aliases, so update call sites before upgrading.
+- **Breaking: pub/sub goes through `ctx.PubSub`** — The handle is always
+  present, like `ctx.SQL`. With no backend configured, `publish` and
+  `subscribe` return `error.PubSubNotConfigured`. The field is renamed from
+  `pubsub` to `PubSub`, so it matches the other handles (`ctx.SQL`, `ctx.KV`,
+  `ctx.NoSQL`). Publish with `ctx.PubSub.publish(topic, payload)`. The raw
+  per-backend clients `ctx.MQ`, `ctx.KF` and `ctx.NATS` are `null` when that
+  backend is not configured.
+- **`ctx.SQL` without a database** — `Dialect` gains `none`. When no SQL
+  backend is configured, every `ctx.SQL` call returns `error.SQLNotConfigured`
+  instead of reading undefined memory. `lastInsertRowID()` and
+  `rowsAffected()` cannot return an error, so they panic. An exhaustive
+  `switch` on `ctx.SQL.dialect` must now handle `.none`.
+- **Teardown and shared transactions** — DuckDB and DuckGres keep transaction
+  state on one object that every request shares. Request teardown now rolls
+  back only a transaction that the same request opened. Before, the teardown
+  of any request could roll back another request's live transaction.
+- **`ctx.cliParam` outside a CLI command** — `Context.init` now initializes
+  the flag map. Before, the lookup read undefined memory in an HTTP handler.
+  It returns `null` there now.
+- **`ctx.provider`** — is now set from the container's auth provider. Nothing
+  assigned it before.
+- **Release build** — `Job.getTick` now returns a `tick` value. It returned a
+  pointer to a stack temporary, which passed in Debug but failed in ReleaseSafe.
+- **API freeze gate** — `src/api_freeze_test.zig` pins the public names of
+  `Context` and `App`. A rename or a removal fails the build until the list
+  is updated on purpose.
+- **Example builds** — `zero-gcs` and `zero-supabase` still carried 0.16
+  package fingerprints and could not build on Zig 0.17. Fixed.
 - **Datasource fixes** — Postgres: comptime `?` → `$1..$n` placeholder
   translation for pgz; Redis pub/sub: keep the full reader/writer wrappers
   alive (the `.interface` copies detached from their `@fieldParentPtr` and

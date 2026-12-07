@@ -18,7 +18,7 @@ pub fn main(init: std.process.Init) !void {
 
     // Register an S3-compatible object store. Credentials/region/bucket come from
     // env (S3_REGION, S3_BUCKET, S3_ACCESS_KEY, S3_SECRET_KEY, S3_ENDPOINT).
-    // `SaveFileToStore` / `GetFileFromStore` / `DeleteFileFromStore` / listing all
+    // `saveFileToStore` / `getFileFromStore` / `deleteFileFromStore` / listing all
     // work against the bucket; keys map 1:1 to S3 object keys.
     try app.addFileStore("assets", .s3, .{});
 
@@ -43,19 +43,19 @@ fn indexHandler(ctx: *Context) !void {
 }
 
 fn uploadHandler(ctx: *Context) !void {
-    const f = (try ctx.GetFile("file")) orelse {
+    const f = (try ctx.getFile("file")) orelse {
         ctx.response.setStatus(.bad_request);
         try ctx.json(.{ .@"error" = "no 'file' field in multipart form" });
         return;
     };
 
-    try ctx.SaveFileToStore("assets", f.filename, f.data);
+    try ctx.saveFileToStore("assets", f.filename, f.data);
     try ctx.json(.{ .stored = f.filename, .bytes = f.size });
 }
 
 fn downloadHandler(ctx: *Context) !void {
     const name = ctx.param("name");
-    const data = (try ctx.GetFileFromStore("assets", name)) orelse {
+    const data = (try ctx.getFileFromStore("assets", name)) orelse {
         ctx.response.setStatus(.not_found);
         return;
     };
@@ -68,7 +68,7 @@ fn downloadHandler(ctx: *Context) !void {
 
 fn deleteHandler(ctx: *Context) !void {
     const name = ctx.param("name");
-    try ctx.DeleteFileFromStore("assets", name);
+    try ctx.deleteFileFromStore("assets", name);
     ctx.response.setStatus(.ok);
     try ctx.json(.{ .deleted = name });
 }

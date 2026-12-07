@@ -96,7 +96,7 @@ pub fn getKey(ctx: *Context) !void {
         return;
     };
 
-    const store = ctx.GetKVStore(store_name) orelse {
+    const store = ctx.getKVStore(store_name) orelse {
         notFound(ctx, "unknown store (not registered)");
         return;
     };
@@ -128,7 +128,7 @@ pub fn setKey(ctx: *Context) !void {
         return;
     };
 
-    const store = ctx.GetKVStore(store_name) orelse {
+    const store = ctx.getKVStore(store_name) orelse {
         notFound(ctx, "unknown store (not registered)");
         return;
     };
@@ -152,7 +152,7 @@ pub fn delKey(ctx: *Context) !void {
         return;
     };
 
-    const store = ctx.GetKVStore(store_name) orelse {
+    const store = ctx.getKVStore(store_name) orelse {
         notFound(ctx, "unknown store (not registered)");
         return;
     };

@@ -246,7 +246,9 @@ pub fn Publish(self: *Self, subject: []const u8, payload: []const u8) !void {
             // Heal only the request connection (see `connectRequestLocked`):
             // closing the push socket under the consumer's blocked read
             // aborts the process. The consumer heals the push side itself.
-            if (self.stream) |s| s.close(self.container.io);
+            if (self.stream) |s| {
+                s.close(self.container.io);
+            }
             self.connectRequestLocked() catch return error.RedisPublishFailed;
         }
         const w = if (self.writer) |*wr| &wr.interface else continue;

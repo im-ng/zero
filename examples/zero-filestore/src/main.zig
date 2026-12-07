@@ -40,14 +40,14 @@ fn indexHandler(ctx: *Context) !void {
 }
 
 fn uploadHandler(ctx: *Context) !void {
-    const f = (try ctx.GetFile("file")) orelse {
+    const f = (try ctx.getFile("file")) orelse {
         ctx.response.setStatus(.bad_request);
         try ctx.json(.{ .@"error" = "no 'file' field in multipart form" });
         return;
     };
 
     // Persist the uploaded bytes into the "uploads" store (keyed by filename).
-    try ctx.SaveFileToStore("uploads", f.filename, f.data);
+    try ctx.saveFileToStore("uploads", f.filename, f.data);
 
     try ctx.json(.{ .stored = f.filename, .bytes = f.size });
 }
@@ -56,7 +56,7 @@ fn downloadHandler(ctx: *Context) !void {
     const name = ctx.param("name");
     // `data` is request-arena owned; write it via the response writer (not
     // `response.body`) so it is flushed before the arena is reset.
-    const data = (try ctx.GetFileFromStore("uploads", name)) orelse {
+    const data = (try ctx.getFileFromStore("uploads", name)) orelse {
         ctx.response.setStatus(.not_found);
         return;
     };

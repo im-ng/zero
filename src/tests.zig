@@ -81,6 +81,10 @@ comptime {
     _ = @import("app_test.zig");
     _ = @import("service/client_test.zig");
     _ = @import("logger_test.zig");
+    _ = @import("datasource/sql/interface_test.zig");
+
+    // 0.5.5 API freeze gate: pins the public names of Context and App.
+    _ = @import("api_freeze_test.zig");
 
     // FakeServer-backed tests for the search clients.
     _ = @import("datasource/fakeserver.zig");

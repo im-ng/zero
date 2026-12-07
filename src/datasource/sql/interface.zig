@@ -33,6 +33,10 @@ pub const Dialect = enum {
     /// coverage/unit-test build free of the native `libsqlite3` dependency that
     /// aborts under kcov's ptrace, which otherwise blanks the whole report).
     mock,
+    /// No SQL backend is configured. `ctx.SQL` still exists so a handler can be
+    /// written against one shape, but every call returns `error.SQLNotConfigured`
+    /// instead of reading an undefined backend pointer.
+    none,
 };
 
 /// Native-free backend used by tests to verify `Interface` dispatch. It records
@@ -47,6 +51,11 @@ pub const MockBackend = struct {
     exec_calls: u32 = 0,
     last_id: i64 = 1,
     affected: usize = 1,
+    /// Counters for the three transaction calls, so tests can assert that the
+    /// `Interface` dispatched (or deliberately skipped) a transaction operation.
+    begin_calls: u32 = 0,
+    commit_calls: u32 = 0,
+    rollback_calls: u32 = 0,
 
     pub fn queryRow(self: *MockBackend, _: *root.Context, comptime Type: type, comptime _: []const u8, _: anytype) !?Type {
         self.query_row_calls += 1;
@@ -91,15 +100,15 @@ pub const MockBackend = struct {
     }
 
     pub fn begin(self: *MockBackend) !void {
-        _ = self;
+        self.begin_calls += 1;
     }
 
     pub fn commit(self: *MockBackend) !void {
-        _ = self;
+        self.commit_calls += 1;
     }
 
     pub fn rollback(self: *MockBackend) void {
-        _ = self;
+        self.rollback_calls += 1;
     }
 };
 
@@ -117,6 +126,17 @@ pub const Interface = struct {
     /// Optional metrics registry. When `null`, no datasource metrics are emitted.
     /// Wired from `container.metricz` via `wireDatasource` / `Context.init`.
     metricz: ?*root.metricz = null,
+    /// Set once this handle opened a transaction with `begin`, and cleared when
+    /// `commit` or `rollback` closes it. Each request holds its own copy of the
+    /// handle, so the flag says "this request owns the open transaction".
+    tx_open: bool = false,
+
+    /// Build a handle for an app that configured no SQL backend. The dialect is
+    /// `.none`, which every method checks before it touches `ptr`, so the
+    /// undefined pointer is never dereferenced.
+    pub fn unconfigured() Interface {
+        return .{ .ptr = undefined, .dialect = .none };
+    }
 
     /// Build an interface handle from a concrete backend pointer.
     pub fn init(ptr: anytype, dialect: Dialect, breaker: ?service.CircuitBreaker, metricz: ?*root.metricz) Interface {
@@ -137,6 +157,19 @@ pub const Interface = struct {
             .duckgres => "duckgres",
             .mysql => "mysql",
             .mock => "mock",
+            .none => "none",
+        };
+    }
+
+    /// Backends whose transaction state lives on one object that every request
+    /// shares: DuckDB runs on a single connection, and DuckGres keeps its
+    /// `transaction_conn` on the shared backend. There the backend cannot tell
+    /// which request an open transaction belongs to, so only the handle that
+    /// opened it may roll it back.
+    fn sharesTransactionState(d: Dialect) bool {
+        return switch (d) {
+            .duckdb, .duckgres => true,
+            else => false,
         };
     }
 
@@ -201,6 +234,7 @@ pub const Interface = struct {
                 stmt,
                 args,
             ),
+            .none => return error.SQLNotConfigured,
         } catch |e| {
             if (self.breaker) |*b| {
                 b.recordFailure();
@@ -264,6 +298,7 @@ pub const Interface = struct {
                 stmt,
                 args,
             ),
+            .none => return error.SQLNotConfigured,
         } catch |e| {
             if (self.breaker) |*b| {
                 b.recordFailure();
@@ -327,6 +362,7 @@ pub const Interface = struct {
                 stmt,
                 args,
             ),
+            .none => return error.SQLNotConfigured,
         } catch |e| {
             if (self.breaker) |*b| {
                 b.recordFailure();
@@ -390,6 +426,7 @@ pub const Interface = struct {
                 stmt,
                 args,
             ),
+            .none => return error.SQLNotConfigured,
         } catch |e| {
             if (self.breaker) |*b| {
                 b.recordFailure();
@@ -460,6 +497,7 @@ pub const Interface = struct {
                 stmt,
                 args,
             ),
+            .none => return error.SQLNotConfigured,
         } catch |e| {
             if (self.breaker) |*b| {
                 b.recordFailure();
@@ -516,6 +554,7 @@ pub const Interface = struct {
                 stmt,
                 args,
             ),
+            .none => return error.SQLNotConfigured,
         } catch |e| {
             if (self.breaker) |*b| {
                 b.recordFailure();
@@ -531,6 +570,10 @@ pub const Interface = struct {
     }
 
     /// Last inserted row id (after an INSERT).
+    /// Panics on an unconfigured handle (`Dialect.none`): this accessor cannot
+    /// return an error, and a preceding `exec` on the same handle already failed
+    /// with `error.SQLNotConfigured`, so reaching here means reading the result
+    /// of a statement that never ran.
     pub fn lastInsertRowID(self: Interface) i64 {
         return switch (self.dialect) {
             .sqlite => @as(*SQLite, @ptrCast(@alignCast(self.ptr))).lastInsertRowID(),
@@ -540,10 +583,12 @@ pub const Interface = struct {
             .clickhouse => @as(*root.ClickHouse, @ptrCast(@alignCast(self.ptr))).lastInsertRowID(),
             .mysql => @as(*root.MySQL, @ptrCast(@alignCast(self.ptr))).lastInsertRowID(),
             .duckgres => @as(*root.DuckGres, @ptrCast(@alignCast(self.ptr))).lastInsertRowID(),
+            .none => @panic("zero: lastInsertRowID() called on ctx.SQL but no SQL backend is configured"),
         };
     }
 
-    /// Number of rows affected by the last write statement.
+    /// Number of rows affected by the last write statement. Panics on an
+    /// unconfigured handle for the same reason as `lastInsertRowID`.
     pub fn rowsAffected(self: Interface) usize {
         return switch (self.dialect) {
             .sqlite => @as(*SQLite, @ptrCast(@alignCast(self.ptr))).rowsAffected(),
@@ -553,37 +598,59 @@ pub const Interface = struct {
             .clickhouse => @as(*root.ClickHouse, @ptrCast(@alignCast(self.ptr))).rowsAffected(),
             .mysql => @as(*root.MySQL, @ptrCast(@alignCast(self.ptr))).rowsAffected(),
             .duckgres => @as(*root.DuckGres, @ptrCast(@alignCast(self.ptr))).rowsAffected(),
+            .none => @panic("zero: rowsAffected() called on ctx.SQL but no SQL backend is configured"),
         };
     }
 
-    /// Begin a transaction on the underlying backend.
-    pub fn begin(self: Interface) !void {
-        return switch (self.dialect) {
-            .sqlite => @as(*SQLite, @ptrCast(@alignCast(self.ptr))).begin(),
-            .postgres => @as(*SQL, @ptrCast(@alignCast(self.ptr))).begin(),
-            .mock => @as(*MockBackend, @ptrCast(@alignCast(self.ptr))).begin(),
-            .duckdb => if (comptime build_options.duckdb) @as(*root.DuckDB, @ptrCast(@alignCast(self.ptr))).begin() else unreachable,
-            .clickhouse => @as(*root.ClickHouse, @ptrCast(@alignCast(self.ptr))).begin(),
-            .mysql => @as(*root.MySQL, @ptrCast(@alignCast(self.ptr))).begin(),
-            .duckgres => @as(*root.DuckGres, @ptrCast(@alignCast(self.ptr))).begin(),
-        };
+    /// Begin a transaction on the underlying backend. On success this handle is
+    /// marked as the owner of the transaction.
+    pub fn begin(self: *Interface) !void {
+        switch (self.dialect) {
+            .sqlite => try @as(*SQLite, @ptrCast(@alignCast(self.ptr))).begin(),
+            .postgres => try @as(*SQL, @ptrCast(@alignCast(self.ptr))).begin(),
+            .mock => try @as(*MockBackend, @ptrCast(@alignCast(self.ptr))).begin(),
+            .duckdb => if (comptime build_options.duckdb) try @as(*root.DuckDB, @ptrCast(@alignCast(self.ptr))).begin() else unreachable,
+            .clickhouse => try @as(*root.ClickHouse, @ptrCast(@alignCast(self.ptr))).begin(),
+            .mysql => try @as(*root.MySQL, @ptrCast(@alignCast(self.ptr))).begin(),
+            .duckgres => try @as(*root.DuckGres, @ptrCast(@alignCast(self.ptr))).begin(),
+            .none => return error.SQLNotConfigured,
+        }
+        self.tx_open = true;
     }
 
-    /// Commit the active transaction.
-    pub fn commit(self: Interface) !void {
-        return switch (self.dialect) {
-            .sqlite => @as(*SQLite, @ptrCast(@alignCast(self.ptr))).commit(),
-            .postgres => @as(*SQL, @ptrCast(@alignCast(self.ptr))).commit(),
-            .mock => @as(*MockBackend, @ptrCast(@alignCast(self.ptr))).commit(),
-            .duckdb => if (comptime build_options.duckdb) @as(*root.DuckDB, @ptrCast(@alignCast(self.ptr))).commit() else unreachable,
-            .clickhouse => @as(*root.ClickHouse, @ptrCast(@alignCast(self.ptr))).commit(),
-            .mysql => @as(*root.MySQL, @ptrCast(@alignCast(self.ptr))).commit(),
-            .duckgres => @as(*root.DuckGres, @ptrCast(@alignCast(self.ptr))).commit(),
-        };
+    /// Commit the transaction this handle opened.
+    pub fn commit(self: *Interface) !void {
+        switch (self.dialect) {
+            .sqlite => try @as(*SQLite, @ptrCast(@alignCast(self.ptr))).commit(),
+            .postgres => try @as(*SQL, @ptrCast(@alignCast(self.ptr))).commit(),
+            .mock => try @as(*MockBackend, @ptrCast(@alignCast(self.ptr))).commit(),
+            .duckdb => if (comptime build_options.duckdb) try @as(*root.DuckDB, @ptrCast(@alignCast(self.ptr))).commit() else unreachable,
+            .clickhouse => try @as(*root.ClickHouse, @ptrCast(@alignCast(self.ptr))).commit(),
+            .mysql => try @as(*root.MySQL, @ptrCast(@alignCast(self.ptr))).commit(),
+            .duckgres => try @as(*root.DuckGres, @ptrCast(@alignCast(self.ptr))).commit(),
+            .none => return error.SQLNotConfigured,
+        }
+        self.tx_open = false;
     }
 
-    /// Roll back the active transaction (best-effort).
-    pub fn rollback(self: Interface) void {
+    /// Roll back the open transaction (best-effort). Called by request teardown,
+    /// so a handler error can't leave a transaction open.
+    pub fn rollback(self: *Interface) void {
+        if (sharesTransactionState(self.dialect)) {
+            // Another request may own the open transaction. Roll back only when
+            // this handle opened it; `begin` fails for everyone else meanwhile.
+            if (self.tx_open) {
+                self.rollbackBackend();
+            }
+            return;
+        }
+        // The per-request sessions (Postgres, MySQL, SQLite) track their own
+        // transaction, so their backend rollback is a no-op when none is open
+        // and safe to call unconditionally.
+        self.rollbackBackend();
+    }
+
+    fn rollbackBackend(self: *Interface) void {
         switch (self.dialect) {
             .sqlite => @as(*SQLite, @ptrCast(@alignCast(self.ptr))).rollback(),
             .postgres => @as(*SQL, @ptrCast(@alignCast(self.ptr))).rollback(),
@@ -592,7 +659,11 @@ pub const Interface = struct {
             .clickhouse => @as(*root.ClickHouse, @ptrCast(@alignCast(self.ptr))).rollback(),
             .mysql => @as(*root.MySQL, @ptrCast(@alignCast(self.ptr))).rollback(),
             .duckgres => @as(*root.DuckGres, @ptrCast(@alignCast(self.ptr))).rollback(),
+            // `begin` already failed on this handle, so there is nothing to roll
+            // back and no error to report from a void function.
+            .none => {},
         }
+        self.tx_open = false;
     }
 
     /// `query` alias — single typed row.

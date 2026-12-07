@@ -1,7 +1,7 @@
 .{
     .name = .zerosupabase,
     .version = "0.0.1",
-    .fingerprint = 0x8232cd2d61369624,
+    .fingerprint = 0x374295eea8811603,
     .minimum_zig_version = "0.16.0",
     .dependencies = .{
         .zero = .{ .path = "../../." },

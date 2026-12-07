@@ -25,7 +25,9 @@ fn Plen(comptime q: []const u8) usize {
         for (q) |c| {
             if (c == '?') {
                 qs += 1;
-                if (qs >= 10) hi += 1;
+                if (qs >= 10) {
+                    hi += 1;
+                }
             }
         }
         return q.len + qs + hi;
