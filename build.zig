@@ -86,9 +86,6 @@ pub fn build(b: *std.Build) void {
     const httpz = b.dependency("httpz", .{ .target = target, .optimize = optimize });
     module.addImport("httpz", httpz.module("httpz"));
 
-    const env = b.dependency("dotenv", .{ .target = target, .optimize = optimize });
-    module.addImport("dotenv", env.module("dotenv"));
-
     const zul = b.dependency("zul", .{ .target = target, .optimize = optimize });
     module.addImport("zul", zul.module("zul"));
 
@@ -98,8 +95,8 @@ pub fn build(b: *std.Build) void {
     const zdt = b.dependency("zdt", .{ .target = target, .optimize = optimize });
     module.addImport("zdt", zdt.module("zdt"));
 
-    const regexp = b.dependency("regexp", .{ .target = target, .optimize = optimize });
-    module.addImport("regexp", regexp.module("regex"));
+    const cronz = b.dependency("cronz", .{ .target = target, .optimize = optimize });
+    module.addImport("cronz", cronz.module("cronz"));
 
     const mqttz = b.dependency("mqttz", .{ .target = target, .optimize = optimize });
     module.addImport("mqttz", mqttz.module("mqttz"));
@@ -214,11 +211,10 @@ pub fn build(b: *std.Build) void {
     });
     test_module.addImport("pg", pgz.module("pg"));
     test_module.addImport("httpz", httpz.module("httpz"));
-    test_module.addImport("dotenv", env.module("dotenv"));
     test_module.addImport("zul", zul.module("zul"));
     test_module.addImport("rediz", rediz.module("okredis"));
     test_module.addImport("zdt", zdt.module("zdt"));
-    test_module.addImport("regexp", regexp.module("regex"));
+    test_module.addImport("cronz", cronz.module("cronz"));
     test_module.addImport("mqttz", mqttz.module("mqttz"));
     test_module.addImport("jwt", jwt.module("zig-jwt"));
     test_module.addImport("sqlite", sqlite.module("sqlite"));
@@ -270,11 +266,10 @@ pub fn build(b: *std.Build) void {
     });
     integration_module.addImport("pg", pgz.module("pg"));
     integration_module.addImport("httpz", httpz.module("httpz"));
-    integration_module.addImport("dotenv", env.module("dotenv"));
     integration_module.addImport("zul", zul.module("zul"));
     integration_module.addImport("rediz", rediz.module("okredis"));
     integration_module.addImport("zdt", zdt.module("zdt"));
-    integration_module.addImport("regexp", regexp.module("regex"));
+    integration_module.addImport("cronz", cronz.module("cronz"));
     integration_module.addImport("mqttz", mqttz.module("mqttz"));
     integration_module.addImport("jwt", jwt.module("zig-jwt"));
     integration_module.addImport("sqlite", sqlite.module("sqlite"));
@@ -325,11 +320,10 @@ pub fn build(b: *std.Build) void {
     });
     validation_module.addImport("pg", pgz.module("pg"));
     validation_module.addImport("httpz", httpz.module("httpz"));
-    validation_module.addImport("dotenv", env.module("dotenv"));
     validation_module.addImport("zul", zul.module("zul"));
     validation_module.addImport("rediz", rediz.module("okredis"));
     validation_module.addImport("zdt", zdt.module("zdt"));
-    validation_module.addImport("regexp", regexp.module("regex"));
+    validation_module.addImport("cronz", cronz.module("cronz"));
     validation_module.addImport("mqttz", mqttz.module("mqttz"));
     validation_module.addImport("jwt", jwt.module("zig-jwt"));
     validation_module.addImport("sqlite", sqlite.module("sqlite"));
@@ -373,11 +367,10 @@ pub fn build(b: *std.Build) void {
     });
     bench_module.addImport("pg", pgz.module("pg"));
     bench_module.addImport("httpz", httpz.module("httpz"));
-    bench_module.addImport("dotenv", env.module("dotenv"));
     bench_module.addImport("zul", zul.module("zul"));
     bench_module.addImport("rediz", rediz.module("okredis"));
     bench_module.addImport("zdt", zdt.module("zdt"));
-    bench_module.addImport("regexp", regexp.module("regex"));
+    bench_module.addImport("cronz", cronz.module("cronz"));
     bench_module.addImport("mqttz", mqttz.module("mqttz"));
     bench_module.addImport("jwt", jwt.module("zig-jwt"));
     bench_module.addImport("sqlite", sqlite.module("sqlite"));

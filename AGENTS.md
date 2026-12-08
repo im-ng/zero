@@ -56,7 +56,7 @@ builds. Also rebuild an example that uses your change (`zig build` inside `examp
 - CI and releases target Linux x86_64 and aarch64 only.
 
 ```bash
-zig build test              # unit tests (240)
+zig build test              # unit tests (218)
 zig build test-integration  # SQLite :memory: + Postgres + fakeserver integration tests (175)
 zig build test-validation   # context memory release + timestampz (3)
 zig build -Dcoverage test   # kcov coverage report -> zig-out/kcov/
@@ -89,12 +89,12 @@ zig build --release=fast    # release build
   `utils.nowMonotonic()` for clocks. A platform-specific `clock_gettime` call breaks the macOS
   build.
 - `zul.http.Request.header(name, value)` returns an error union. Call it as `try req.header(...)`.
-- `src/cronz/scheduler.zig` and `src/mw/authProvider.zig` import the framework with
-  `@import("../zero.zig")`. The module form `@import("zero")` conflicts in test builds.
+- `src/mw/authProvider.zig` imports the framework with `@import("../zero.zig")`.
+  The module form `@import("zero")` conflicts in test builds.
 - A client that takes a host name must resolve DNS: `std.Io.net.IpAddress.parse(...) catch
   resolve(...)`. `parse` and `parseIp4` accept literal IPs only.
-- Three dependencies import under a different name: `okredis` as `rediz`, `regexp` (module `regex`),
-  and `jwt` (module `zig-jwt`).
+- Two dependencies import under a different name: `okredis` as `rediz` and `jwt`
+  (module `zig-jwt`).
 - `utils.timestampz`, `sqlTimestampz` and `DTtimestampz` return caller-owned buffers, so free them.
   `utils.combine` and `toString` return subslices of a shared buffer, so do not free those.
 - `process.setValue`, `host.setValue`, `validateBasicAuth` and `validateAPIKeyAuth` allocate without

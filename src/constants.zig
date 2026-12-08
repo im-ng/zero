@@ -38,9 +38,6 @@ pub const STATUS_DOWN = "DOWN";
 pub const AUTH_HEADER = "authorization";
 pub const APIKEY_HEADER = "x-api-key";
 
-pub const REGEXP_SPLITS = "(.*)/(\\d+)";
-pub const REGEXP_RANGES = "^(\\d+)-(\\d+)$";
-
 pub const indexCss = "/.well-known/index.css";
 pub const indexHtml = "/.well-known/index.html";
 pub const oauthRedirect = "/.well-known/oauth2-redirect.html";
@@ -116,11 +113,6 @@ test "constants status strings" {
 test "constants header names" {
     try std.testing.expectEqualStrings("authorization", AUTH_HEADER);
     try std.testing.expectEqualStrings("x-api-key", APIKEY_HEADER);
-}
-
-test "constants regex patterns" {
-    try std.testing.expectEqualStrings("(.*)/(\\d+)", REGEXP_SPLITS);
-    try std.testing.expectEqualStrings("^(\\d+)-(\\d+)$", REGEXP_RANGES);
 }
 
 test "constants swagger paths" {

@@ -65,6 +65,14 @@ CPU (the v0.5.4 binaries crashed with SIGILL on CPUs without AVX-512).
   reconnect-heal path.
 - **Deployment assets** — release Dockerfile, CI soak image, and the
   `charts/zero` Helm chart.
+- **Fewer dependencies** — `dotenv`, `zig-regexp` and the internal cron
+  scheduler are gone. `.env` files are parsed in `src/config.zig`; `${VAR}`
+  expansion, multiline quoted values and `export` prefixes are no longer
+  supported. Scheduling now uses `im-ng/cronz` through `src/cronAdapter.zig`,
+  which keeps `App.addCronJob`, per-job `Context`, retries and elapsed logging.
+  cronz does not install signal handlers; zero still owns shutdown. The public
+  `zero.dotenv`, `zero.regexp`, `zero.scheduler` and `zero.cronJob` re-exports
+  are removed. `zero.tick` now aliases `cronz.DateTime`.
 
 ## [0.5.4] — current main
 
