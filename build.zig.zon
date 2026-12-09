@@ -20,7 +20,7 @@
         },
         // Local integration only. Replace with a pinned git+https URL and hash
         // when the ../cronz patches are committed upstream.
-        .cronz = .{ .path = "../cronz" },
+        // .cronz = .{ .path = "../cronz" },
         .pg = .{
             .url = "git+https://github.com/karlseguin/pg.zig.git#0ccd7d9dabce32e4cee0dd789d8007934099a0f9",
             .hash = "pg-0.0.0-Wp_7geJVBwDaf2o8erlmelEP5RBEuMESnFWWrNLQneEy",
@@ -72,6 +72,10 @@
         .sqlite = .{
             .url = "git+https://github.com/im-ng/zig-sqlite.git#331d006d6b6414640cd9328b342548a12a6d4689",
             .hash = "sqlite-3.48.1-F2R_azKdDgAI2lUmmktjoMnMkLm9iafo3FOvjbrZy-_k",
+        },
+        .cronz = .{
+            .url = "git+https://github.com/im-ng/cronz.git#19fae8f8d6fb680bbba77ed01307aaae90785f05",
+            .hash = "cronz-0.3.0-pdBYEpNZAADZwxuBYnuNOOukjCDjn53VFmSzOgQM038C",
         },
     },
     .paths = .{

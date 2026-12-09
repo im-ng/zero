@@ -2,6 +2,12 @@ const std = @import("std");
 const root = @import("zero.zig");
 const external = @import("cronz");
 
+// cronz keeps its Cronz type private. Infer it from the constructor so this
+// adapter does not depend on the type being re-exported.
+const ExternalCronz = @typeInfo(
+    @TypeOf(external.create_without_signals(undefined, undefined)),
+).error_union.payload;
+
 const Cronz = @This();
 const Self = @This();
 
@@ -15,7 +21,7 @@ const Slot = struct {
     response: *root.httpz.Response,
 };
 
-scheduler: *external.Cronz = undefined,
+scheduler: ExternalCronz = undefined,
 container: *root.container = undefined,
 slots: std.array_list.Managed(*Slot) = undefined,
 response: *root.httpz.Response = undefined,
@@ -30,7 +36,7 @@ pub fn create(container: *root.container) !*Cronz {
     c.response = try root.context.makeSyntheticResponse(container.bootstrap);
     // zero owns SIGINT/SIGTERM shutdown in App.run, so cronz must not install
     // its own handlers over them.
-    c.scheduler = try external.createWithoutSignals(container.allocator, container.io);
+    c.scheduler = try external.create_without_signals(container.allocator, container.io);
 
     return c;
 }
@@ -49,7 +55,13 @@ pub fn addCron(
         .response = self.response,
     };
 
-    external.Cronz.AddCronJobWithContext(self.scheduler, schedule, name, @ptrCast(slot), runHook) catch |err| {
+    external.add_cron_job_with_context(
+        self.scheduler,
+        schedule,
+        name,
+        @ptrCast(slot),
+        runHook,
+    ) catch |err| {
         // A bad schedule was logged by addCron before this change too.
         self.container.log.any(err);
         return;
@@ -66,6 +78,7 @@ pub fn addCron(
         return;
     };
     defer self.container.allocator.free(msg);
+
     self.container.log.info(msg);
 }
 
