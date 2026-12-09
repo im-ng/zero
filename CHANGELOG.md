@@ -3,6 +3,84 @@
 All notable changes are tracked here. The full, linkable detail lives at
 [zerofmk.in](https://zerofmk.in). Version follows the framework's `build.zig.zon`.
 
+## [0.5.5-rc1] — release candidate
+
+Targets **Zig 0.17.0**. Built from the hardened release pipeline: pinned to
+`-Dtarget=<target> -Dcpu=baseline`, and the shipped `zero` binary is the
+migrator CLI alone — it links libc only, so it runs on any x86_64/aarch64
+CPU (the v0.5.4 binaries crashed with SIGILL on CPUs without AVX-512).
+
+- **Portable release binary** — `-Dtarget`/`-Dcpu=baseline` in the release
+  build; `zero` gets its own root module (`src/cli_main.zig`) with no
+  framework graph: no OpenSSL, no librdkafka, no vendored datasources.
+- **Release pipeline** — least-privilege workflow permissions; every action
+  pinned to a commit SHA and the zero-kcov images to digests; OpenSSF
+  Scorecard workflow + README badge; Sigstore attestations on the release
+  artifacts (`gh attestation verify`); manual tag-input dispatch; default
+  `GITHUB_TOKEN` (long-lived PAT dropped).
+- **Context safety** — `getPublisher`/`getSubscriber` return
+  `error.PubSubNotConfigured` instead of a bare return in a non-void
+  function; `getUsername`/`getAuthClaims`/`getAuthKey` share one
+  convention (`orelse return null`); `init`/`initCli` share `initHandles`.
+- **Breaking: public names are camelCase** — on `Context`, `Param` becomes
+  `cliParam`, `Logger` becomes `logger`, `File` becomes `file`, and the `Get…`
+  lookups become `getSQL`, `getKVStore`, `getFileStore`, `getPubSub`,
+  `getFile`, `getFileFromStore`, `saveFileToStore` and `deleteFileFromStore`.
+  On `App`, `SubCommand` becomes `subCommand` and `Metric` becomes `metric`.
+  On the pub/sub interface, `Publish`, `PublishWithKey` and `PublishRetrying`
+  become `publish`, `publishWithKey` and `publishRetrying`. There are no
+  aliases, so update call sites before upgrading.
+- **Breaking: pub/sub goes through `ctx.PubSub`** — The handle is always
+  present, like `ctx.SQL`. With no backend configured, `publish` and
+  `subscribe` return `error.PubSubNotConfigured`. The field is renamed from
+  `pubsub` to `PubSub`, so it matches the other handles (`ctx.SQL`, `ctx.KV`,
+  `ctx.NoSQL`). Publish with `ctx.PubSub.publish(topic, payload)`. The raw
+  per-backend clients `ctx.MQ`, `ctx.KF` and `ctx.NATS` are `null` when that
+  backend is not configured.
+- **`ctx.SQL` without a database** — `Dialect` gains `none`. When no SQL
+  backend is configured, every `ctx.SQL` call returns `error.SQLNotConfigured`
+  instead of reading undefined memory. `lastInsertRowID()` and
+  `rowsAffected()` cannot return an error, so they panic. An exhaustive
+  `switch` on `ctx.SQL.dialect` must now handle `.none`.
+- **Teardown and shared transactions** — DuckDB and DuckGres keep transaction
+  state on one object that every request shares. Request teardown now rolls
+  back only a transaction that the same request opened. Before, the teardown
+  of any request could roll back another request's live transaction.
+- **`ctx.cliParam` outside a CLI command** — `Context.init` now initializes
+  the flag map. Before, the lookup read undefined memory in an HTTP handler.
+  It returns `null` there now.
+- **`ctx.provider`** — is now set from the container's auth provider. Nothing
+  assigned it before.
+- **Release build** — `Job.getTick` now returns a `tick` value. It returned a
+  pointer to a stack temporary, which passed in Debug but failed in ReleaseSafe.
+- **API freeze gate** — `src/api_freeze_test.zig` pins the public names of
+  `Context` and `App`. A rename or a removal fails the build until the list
+  is updated on purpose.
+- **Example builds** — `zero-gcs` and `zero-supabase` still carried 0.16
+  package fingerprints and could not build on Zig 0.17. Fixed.
+- **Datasource fixes** — Postgres: comptime `?` → `$1..$n` placeholder
+  translation for pgz; Redis pub/sub: keep the full reader/writer wrappers
+  alive (the `.interface` copies detached from their `@fieldParentPtr` and
+  panicked the first SUBSCRIBE read) and reuse the publish lock on the
+  reconnect-heal path.
+- **Deployment assets** — release Dockerfile, CI soak image, and the
+  `charts/zero` Helm chart.
+- **Build wiring** — `build.zig` is now orchestration only. `build_common.zig`
+  resolves the dependencies and applies one normalized wiring set to the `zero`
+  module and the test, integration, validation and bench modules.
+- **Optional SQLite** — `-Dsqlite=false` drops the SQLite module and its native
+  driver, like `-Dkafka=false` and `-Dduckdb=false`. It defaults to on; examples
+  forward the flag. Configured SQLite dialects and KV stores fail fast with
+  `error.FeatureDisabled` when it is off.
+- **Fewer dependencies** — `dotenv`, `zig-regexp` and the internal cron
+  scheduler are gone. `.env` files are parsed in `src/config.zig`; `${VAR}`
+  expansion, multiline quoted values and `export` prefixes are no longer
+  supported. Scheduling now uses `im-ng/cronz` through `src/cronAdapter.zig`,
+  which keeps `App.addCronJob`, per-job `Context`, retries and elapsed logging.
+  cronz does not install signal handlers; zero still owns shutdown. The public
+  `zero.dotenv`, `zero.regexp`, `zero.scheduler` and `zero.cronJob` re-exports
+  are removed. `zero.tick` now aliases `cronz.DateTime`.
+
 ## [0.5.4] — current main
 
 Requires **Zig 0.17.0+** (hard cut; does not build on 0.16.x). 
@@ -49,7 +127,9 @@ Full detail in [RELEASE_NOTES_0.5.4](https://zerofmk.in/release-notes.html).
 
 ## [0.5.0]
 
-- Bump to Zig 0.16 support.
+- Bump to Zig 0.16 support. Note: the 0.0.3 → 0.5.0 jump was
+  toolchain-driven, not a year of features — the 0.5.x line tracks the
+  framework maturing against a moving Zig, not feature volume.
 
 ## [0.0.3] — stable-0.15.2 branch
 

@@ -11,8 +11,9 @@ pub fn build(b: *std.Build) void {
     _ = kafka_opt;
     const kafka = true;
     const duckdb = b.option(bool, "duckdb", "Enable DuckDB in-process OLAP support (default on)") orelse true;
+    const sqlite = b.option(bool, "sqlite", "Enable SQLite in-process SQL support (default on)") orelse true;
 
-    const zero = b.dependency("zero", .{ .kafka = kafka, .duckdb = duckdb });
+    const zero = b.dependency("zero", .{ .kafka = kafka, .duckdb = duckdb, .sqlite = sqlite });
 
     const exe = b.addExecutable(.{
         .name = "pubsub-subscriber",

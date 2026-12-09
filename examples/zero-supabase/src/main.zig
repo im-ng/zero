@@ -86,12 +86,12 @@ fn listMessages(ctx: *Context) !void {
 }
 
 fn uploadHandler(ctx: *Context) !void {
-    const f = (try ctx.GetFile("file")) orelse {
+    const f = (try ctx.getFile("file")) orelse {
         ctx.response.setStatus(.bad_request);
         try ctx.json(.{ .@"error" = "no 'file' field in multipart form" });
         return;
     };
 
-    try ctx.SaveFileToStore("uploads", f.filename, f.data);
+    try ctx.saveFileToStore("uploads", f.filename, f.data);
     try ctx.json(.{ .stored = f.filename, .bytes = f.size });
 }

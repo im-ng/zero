@@ -97,6 +97,9 @@ const OutboxRow = struct {
 pub fn enqueue(ctx: *root.Context, table: []const u8, topic: []const u8, payload: []const u8) !void {
     const alloc = ctx.allocator;
     const d = ctx.SQL.dialect;
+    if (d == .none) {
+        return error.SQLNotConfigured;
+    }
     const p1 = try ph(alloc, d, 1);
     defer alloc.free(p1);
     const p2 = try ph(alloc, d, 2);
@@ -118,6 +121,9 @@ pub fn enqueue(ctx: *root.Context, table: []const u8, topic: []const u8, payload
 pub fn pollAndPublish(ctx: *root.Context, pubsub: *root.PubSub, table: []const u8, opts: Options) !u32 {
     const alloc = ctx.allocator;
     const d = ctx.SQL.dialect;
+    if (d == .none) {
+        return error.SQLNotConfigured;
+    }
 
     const ddl = try ddlFor(alloc, table, d);
     defer alloc.free(ddl);
@@ -138,7 +144,11 @@ pub fn pollAndPublish(ctx: *root.Context, pubsub: *root.PubSub, table: []const u
 
     var sent: u32 = 0;
     for (rows) |row| {
-        pubsub.PublishRetrying(row.topic, row.payload, .{ .attempts = opts.max_attempts, .backoff_ms = opts.base_backoff_ms }) catch {
+        // `io` is required so the retry backoff can sleep between attempts.
+        pubsub.publishRetrying(ctx.io, row.topic, row.payload, .{
+            .attempts = opts.max_attempts,
+            .backoff_ms = opts.base_backoff_ms,
+        }) catch {
             const id_ph = try ph(alloc, d, 1);
             defer alloc.free(id_ph);
             const upd = try std.fmt.allocPrint(
@@ -175,7 +185,7 @@ pub fn outboxPoll(ctx: *root.Context) !void {
         return;
     }
     if (!ctx.getPubSubAvailability()) return;
-    pollAndPublish(ctx, ctx.pubsub, opts.table, opts) catch |e| {
+    pollAndPublish(ctx, &ctx.PubSub, opts.table, opts) catch |e| {
         ctx.container.log.err("outbox poll failed");
         _ = e;
     };

@@ -1,35 +1,35 @@
 const std = @import("std");
-const zero = @import("zero.zig");
+const constants = @import("constants.zig");
 const generator = @import("migration/generator.zig");
 
-pub fn run(args: std.process.Args) !void {
+pub fn run(args: std.process.Args, io: std.Io) !void {
     var it = std.process.Args.Iterator.init(args);
 
     // Skip argv[0] (program name).
     _ = it.next();
 
     const cmd = it.next() orelse {
-        printHelp();
+        printHelp(io);
         return;
     };
 
     if (std.mem.eql(u8, cmd, "--help") or std.mem.eql(u8, cmd, "-h")) {
-        printHelp();
+        printHelp(io);
         return;
     }
 
     if (std.mem.eql(u8, cmd, "--version") or std.mem.eql(u8, cmd, "-v")) {
-        std.debug.print("zero {s}\n", .{zero.constants.FRAMEWORK_VERSION});
+        std.debug.print("zero {s}\n", .{constants.FRAMEWORK_VERSION});
         return;
     }
 
     if (std.mem.eql(u8, cmd, "migrator")) {
         const sub = it.next() orelse {
-            printHelp();
+            printHelp(io);
             return;
         };
         if (!std.mem.eql(u8, sub, "add")) {
-            printHelp();
+            printHelp(io);
             return;
         }
 
@@ -53,7 +53,7 @@ pub fn run(args: std.process.Args) !void {
             return error.MissingName;
         }
 
-        generator.add(std.heap.page_allocator, name.?) catch |err| switch (err) {
+        generator.add(std.heap.page_allocator, name.?, io) catch |err| switch (err) {
             error.MigrationAlreadyExists => return,
             else => return err,
         };
@@ -61,12 +61,12 @@ pub fn run(args: std.process.Args) !void {
     }
 
     std.debug.print("error: unknown command '{s}'\n", .{cmd});
-    printHelp();
+    printHelp(io);
 }
 
-fn printHelp() void {
+fn printHelp(io: std.Io) void {
     const out = std.Io.File.stdout();
-    out.writeStreamingAll(zero.utils.io,
+    out.writeStreamingAll(io,
         \\zero - the zero framework CLI
         \\
         \\Usage:

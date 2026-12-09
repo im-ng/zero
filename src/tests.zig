@@ -5,15 +5,12 @@ pub const constants = @import("constants.zig");
 pub const utils = @import("utils.zig");
 pub const responder = @import("responder.zig");
 pub const errors = @import("http/errors.zig");
-pub const job = @import("cronz/job.zig");
 pub const config = @import("config.zig");
 pub const memory = @import("zsutil/memory.zig");
 pub const cpu = @import("zsutil/cpu.zig");
 pub const process = @import("zsutil/process.zig");
 pub const host = @import("zsutil/host.zig");
-pub const cronz = @import("cronz/cronz.zig");
-pub const scheduler = @import("cronz/scheduler.zig");
-pub const tick = @import("cronz/tick.zig");
+pub const cronAdapter = @import("cronAdapter.zig");
 pub const authProvider = @import("mw/authProvider.zig");
 pub const authz = @import("mw/authz.zig");
 pub const tracz = @import("mw/tracz.zig");
@@ -40,15 +37,12 @@ comptime {
     _ = utils;
     _ = responder;
     _ = errors;
-    _ = job;
     _ = config;
     _ = memory;
     _ = cpu;
     _ = process;
     _ = host;
-    _ = cronz;
-    _ = scheduler;
-    _ = tick;
+    _ = cronAdapter;
     _ = authProvider;
     _ = authz;
     _ = tracz;
@@ -81,6 +75,10 @@ comptime {
     _ = @import("app_test.zig");
     _ = @import("service/client_test.zig");
     _ = @import("logger_test.zig");
+    _ = @import("datasource/sql/interface_test.zig");
+
+    // 0.5.5 API freeze gate: pins the public names of Context and App.
+    _ = @import("api_freeze_test.zig");
 
     // FakeServer-backed tests for the search clients.
     _ = @import("datasource/fakeserver.zig");

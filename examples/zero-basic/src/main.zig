@@ -145,7 +145,7 @@ pub fn filestoreGet(ctx: *Context) !void {
         const qs = ctx.request.?.query() catch break :blk "seed";
         break :blk qs.get("key") orelse "seed";
     };
-    const got = (try ctx.GetFileFromStore("local", key)) orelse "";
+    const got = (try ctx.getFileFromStore("local", key)) orelse "";
     ctx.response.header("content-type", "application/octet-stream");
     ctx.response.setStatus(.ok);
     try ctx.response.writer().writeAll(got);
@@ -154,15 +154,15 @@ pub fn filestoreGet(ctx: *Context) !void {
 pub fn filestorePost(ctx: *Context) !void {
     const payload = "filestore-payload";
     const key = try utils.combine(ctx.allocator, "k-{d}", .{std.c.getpid()});
-    try ctx.SaveFileToStore("local", key, payload);
-    const got = (try ctx.GetFileFromStore("local", key)) orelse {
+    try ctx.saveFileToStore("local", key, payload);
+    const got = (try ctx.getFileFromStore("local", key)) orelse {
         ctx.response.setStatus(.internal_server_error);
         return;
     };
     ctx.response.header("content-type", "application/octet-stream");
     ctx.response.setStatus(.ok);
     try ctx.response.writer().writeAll(got);
-    try ctx.DeleteFileFromStore("local", key);
+    try ctx.deleteFileFromStore("local", key);
 }
 
 pub fn keys(ctx: *Context) !void {

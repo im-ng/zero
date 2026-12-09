@@ -329,7 +329,7 @@ fn filestoreGetHandler(ctx: *Context) !void {
         const qs = ctx.request.?.query() catch break :blk "bench-seed";
         break :blk qs.get("key") orelse "bench-seed";
     };
-    const got = (try ctx.GetFileFromStore("bench", key)) orelse "";
+    const got = (try ctx.getFileFromStore("bench", key)) orelse "";
     ctx.response.header("content-type", "application/octet-stream");
     ctx.response.setStatus(.ok);
     try ctx.response.writer().writeAll(got);
@@ -340,15 +340,15 @@ fn filestorePostHandler(ctx: *Context) !void {
     const seq = bench_fs_seq.fetchAdd(1, .monotonic);
     const key = try std.fmt.allocPrint(ctx.allocator, "leak-key-{d}", .{seq});
     defer ctx.allocator.free(key);
-    try ctx.SaveFileToStore("bench", key, payload);
-    const got = (try ctx.GetFileFromStore("bench", key)) orelse {
+    try ctx.saveFileToStore("bench", key, payload);
+    const got = (try ctx.getFileFromStore("bench", key)) orelse {
         ctx.response.setStatus(.internal_server_error);
         return;
     };
     ctx.response.header("content-type", "application/octet-stream");
     ctx.response.setStatus(.ok);
     try ctx.response.writer().writeAll(got);
-    try ctx.DeleteFileFromStore("bench", key);
+    try ctx.deleteFileFromStore("bench", key);
 }
 
 // ---------------------------------------------------------------------------

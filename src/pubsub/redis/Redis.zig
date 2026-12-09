@@ -21,13 +21,18 @@ container: *root.container = undefined,
 
 // request/response connection (used for PUBLISH)
 stream: ?std.Io.net.Stream = null,
-reader: ?std.Io.Reader = undefined,
-writer: ?std.Io.Writer = undefined,
+// Full reader/writer *wrappers* (`Stream.Reader` owns `control_buffer`, the
+// stream copy, and the state their vtables reach via `@fieldParentPtr`).
+// Storing only `.interface` copies the embedded `Io.Reader` out of the wrapper,
+// and the first read then re-derives the wrapper address from unrelated
+// memory the SUBSCRIBE-read panic. Keep the wrappers alive in the struct.
+reader: ?std.Io.net.Stream.Reader = null,
+writer: ?std.Io.net.Stream.Writer = null,
 
 // dedicated push connection (used for SUBSCRIBE)
 sub_stream: ?std.Io.net.Stream = null,
-sub_reader: ?std.Io.Reader = undefined,
-sub_writer: ?std.Io.Writer = undefined,
+sub_reader: ?std.Io.net.Stream.Reader = null,
+sub_writer: ?std.Io.net.Stream.Writer = null,
 
 rdbuf: [8192]u8 = undefined,
 wbuf: [8192]u8 = undefined,
@@ -85,41 +90,99 @@ pub fn create(
 fn connect(self: *Self) !void {
     self.mu.lockUncancelable(self.container.io);
     defer self.mu.unlock(self.container.io);
+    return self.connectLocked();
+}
+
+/// Same as `connect` for callers that already hold `mu` (the Publish heal path
+/// runs under the lock it took to serialize the write).
+fn connectLocked(self: *Self) !void {
     self.disconnect();
+    try self.connectRequestLocked();
+    try self.connectPushLocked();
+    self.isPubSubSet = true;
+}
 
-    const addr = std.Io.net.IpAddress.parse(self.host, self.port) catch
-        try std.Io.net.IpAddress.resolve(self.container.io, self.host, self.port);
-
-    const conn = try addr.connect(self.container.io, .{ .mode = .stream });
+/// (Re)establish the request/response (PUBLISH) connection only. The push
+/// (SUBSCRIBE) socket belongs to the consumer thread, which is blocked reading
+/// it without holding `mu` — closing that socket from here would abort the
+/// process (blocked read on a closed fd → `BADF` panic). The consumer heals
+/// the push side itself when its read fails.
+fn connectRequestLocked(self: *Self) !void {
+    // Null the wrappers first: if the connect below fails, the next Publish
+    // must see `null` (graceful `RedisPublishFailed`), not a wrapper aimed at
+    // a closed fd (Zig's Io panics on EBADF writes).
+    self.stream = null;
+    self.reader = null;
+    self.writer = null;
+    const hostname: std.Io.net.HostName = try .init(self.host);
+    const conn = try hostname.connect(
+        self.container.io,
+        self.port,
+        .{ .mode = .stream },
+    );
     self.stream = conn;
-    self.reader = conn.reader(self.container.io, &self.rdbuf).interface;
-    self.writer = conn.writer(self.container.io, &self.wbuf).interface;
-
-    const sconn = try addr.connect(self.container.io, .{ .mode = .stream });
-    self.sub_stream = sconn;
-    self.sub_reader = sconn.reader(self.container.io, &self.sub_rdbuf).interface;
-    self.sub_writer = sconn.writer(self.container.io, &self.sub_wbuf).interface;
+    self.reader = conn.reader(self.container.io, &self.rdbuf);
+    self.writer = conn.writer(self.container.io, &self.wbuf);
 
     if (self.password.len > 0) {
         if (self.user.len > 0) {
-            try execCommand(&self.writer.?, &.{ "AUTH", self.user, self.password });
+            try execCommand(&self.writer.?.interface, &.{ "AUTH", self.user, self.password });
         } else {
-            try execCommand(&self.writer.?, &.{ "AUTH", self.password });
+            try execCommand(&self.writer.?.interface, &.{ "AUTH", self.password });
         }
-        _ = try takeLine(&self.reader.?, self.allocator);
+        _ = try takeLine(&self.reader.?.interface, self.allocator);
     }
 
     if (self.db > 0) {
         var db_buf: [8]u8 = undefined;
         const db_str = try std.fmt.bufPrint(&db_buf, "{d}", .{self.db});
-        try execCommand(&self.writer.?, &.{ "SELECT", db_str });
-        _ = try takeLine(&self.reader.?, self.allocator);
+        try execCommand(&self.writer.?.interface, &.{ "SELECT", db_str });
+        _ = try takeLine(&self.reader.?.interface, self.allocator);
+    }
+}
+
+/// (Re)establish the push (SUBSCRIBE) connection only. Caller holds `mu` and
+/// must know the consumer thread is not parked on the old socket (its own read
+/// has already failed) — this runs from the consumer's reconnect path.
+fn connectPushLocked(self: *Self) !void {
+    self.sub_stream = null;
+    self.sub_reader = null;
+    self.sub_writer = null;
+    const hostname: std.Io.net.HostName = try .init(self.host);
+    const sconn = try hostname.connect(
+        self.container.io,
+        self.port,
+        .{ .mode = .stream },
+    );
+    self.sub_stream = sconn;
+    self.sub_reader = sconn.reader(self.container.io, &self.sub_rdbuf);
+    self.sub_writer = sconn.writer(self.container.io, &self.sub_wbuf);
+
+    if (self.password.len > 0) {
+        // Redis auth is per connection: the push (SUBSCRIBE) socket must
+        // authenticate too, or SUBSCRIBE is rejected with NOAUTH and the
+        // server-side subscription silently never exists.
+        if (self.user.len > 0) {
+            try execCommand(&self.sub_writer.?.interface, &.{ "AUTH", self.user, self.password });
+        } else {
+            try execCommand(&self.sub_writer.?.interface, &.{ "AUTH", self.password });
+        }
+        _ = try takeLine(&self.sub_reader.?.interface, self.allocator);
     }
 
-    self.isPubSubSet = true;
+    if (self.db > 0) {
+        var db_buf: [8]u8 = undefined;
+        const db_str = try std.fmt.bufPrint(&db_buf, "{d}", .{self.db});
+        try execCommand(&self.sub_writer.?.interface, &.{ "SELECT", db_str });
+        _ = try takeLine(&self.sub_reader.?.interface, self.allocator);
+    }
 }
 
 /// Close the active sockets (best-effort). Safe to call when not connected.
+/// Nulls the reader/writer wrappers too: a stale wrapper would hand the next
+/// writer a closed fd, and Zig's Io panics on `EBADF` writes instead of
+/// returning an error. Callers hold `mu` (or are the consumer whose own read
+/// has already returned), so no thread can be inside a socket op here.
 fn disconnect(self: *Self) void {
     if (self.stream) |s| {
         s.close(self.container.io);
@@ -135,13 +198,18 @@ fn disconnect(self: *Self) void {
     self.sub_writer = null;
 }
 
-/// Re-issue SUBSCRIBE for every registered topic on the (re)connected push socket.
+/// Re-issue SUBSCRIBE for every registered topic on the (re)connected push
+/// socket. Takes `mu`: the push sockets are also written by `addSubscriber`
+/// on HTTP threads, and the request sockets below are only closed under the
+/// lock.
 fn resubscribe(self: *Self) void {
+    self.mu.lockUncancelable(self.container.io);
+    defer self.mu.unlock(self.container.io);
     for (self.subscriber.items) |sub| {
-        const w = if (self.sub_writer) |*sw| sw else break;
-        encodeCommand(w, &.{ "SUBSCRIBE", sub.topic }) catch continue;
-        if (self.sub_reader) |*r| {
-            if (readSubFrame(r, self.allocator) catch null) |frame| {
+        const w = if (self.sub_writer) |*sw| &sw.interface else break;
+        execCommand(w, &.{ "SUBSCRIBE", sub.topic }) catch continue;
+        if (self.sub_reader) |*sr| {
+            if (readSubFrame(&sr.interface, self.allocator) catch null) |frame| {
                 freeFrame(frame, self.allocator);
             }
         }
@@ -166,18 +234,37 @@ pub fn Publish(self: *Self, subject: []const u8, payload: []const u8) !void {
     // exclude the reconnect path which also takes `mu`.
     self.mu.lockUncancelable(self.container.io);
     defer self.mu.unlock(self.container.io);
-    // Connection may be mid-reconnect or failed; never unwrap a null socket.
-    // `writer`/`reader` are value-type optionals; hand the callees pointers to
-    // the payload rather than the optional wrapper.
-    const w = if (self.writer) |*wr| wr else return error.RedisPublishFailed;
-    const r = if (self.reader) |*rd| rd else return error.RedisPublishFailed;
-    try encodeCommand(w, &.{ "PUBLISH", subject, payload });
-    const reply = (try takeLine(r, self.allocator)) orelse return error.RedisPublishFailed;
-    defer self.allocator.free(reply);
-    if (reply.len > 0 and reply[0] == '-') {
-        self.container.log.info(reply);
-        return error.RedisPublishFailed;
+
+    // One reconnect-and-retry. Publish is usually the first path to notice a
+    // dropped broker, and the consumer thread may be parked on a half-open
+    // push read that never errors — healing here re-establishes BOTH sockets
+    // and the subscription, so recovery doesn't depend on the consumer
+    // noticing first.
+    var attempt: usize = 0;
+    while (attempt < 3) : (attempt += 1) {
+        if (attempt > 0) {
+            // Heal only the request connection (see `connectRequestLocked`):
+            // closing the push socket under the consumer's blocked read
+            // aborts the process. The consumer heals the push side itself.
+            if (self.stream) |s| {
+                s.close(self.container.io);
+            }
+            self.connectRequestLocked() catch return error.RedisPublishFailed;
+        }
+        const w = if (self.writer) |*wr| &wr.interface else continue;
+        const r = if (self.reader) |*rd| &rd.interface else continue;
+        execCommand(w, &.{ "PUBLISH", subject, payload }) catch continue;
+        const reply = (takeLine(r, self.allocator) catch continue) orelse continue;
+        defer self.allocator.free(reply);
+        if (reply.len > 0 and reply[0] == '-') {
+            // Server-side rejection (e.g. NOAUTH mid-outage): reconnect and
+            // retry once before giving up.
+            self.container.log.info(reply);
+            continue;
+        }
+        return;
     }
+    return error.RedisPublishFailed;
 }
 
 pub fn addSubscriber(self: *Self, topic: []const u8, hook: *const fn (*root.Context) anyerror!void) !void {
@@ -189,11 +276,11 @@ pub fn addSubscriber(self: *Self, topic: []const u8, hook: *const fn (*root.Cont
     // we write to it. Bail if the connection isn't up rather than unwrapping null.
     self.mu.lockUncancelable(self.container.io);
     defer self.mu.unlock(self.container.io);
-    const w = if (self.sub_writer) |*sw| sw else return;
-    try encodeCommand(w, &.{ "SUBSCRIBE", topic });
+    const w = if (self.sub_writer) |*sw| &sw.interface else return;
+    try execCommand(w, &.{ "SUBSCRIBE", topic });
     // consume the initial "subscribe" confirmation frame
-    if (self.sub_reader) |*r| {
-        if (try readSubFrame(r, self.allocator)) |frame| {
+    if (self.sub_reader) |*sr| {
+        if (try readSubFrame(&sr.interface, self.allocator)) |frame| {
             freeFrame(frame, self.allocator);
         }
     }
@@ -224,11 +311,12 @@ fn subscriptions(self: *Self) !void {
     while (self.signal.load(.monotonic)) {
         self.consume() catch |err| {
             self.container.log.Any(self.allocator, err);
-            // Connection dropped: tear down, reconnect, and re-subscribe, then
-            // resume. This keeps the subscription alive across Redis restarts /
+            // Connection dropped: reconnect and re-subscribe, then resume.
+            // This keeps the subscription alive across Redis restarts /
             // network blips instead of the consumer thread dying permanently.
-            self.disconnect();
-
+            // `connect` takes `mu` before closing sockets — a bare
+            // `disconnect` here could close the request socket under a
+            // concurrent Publish (EBADF on its blocked write).
             self.connect() catch |e| {
                 self.container.log.Any(self.allocator, e);
                 std.Io.sleep(self.container.io, std.Io.Duration.fromSeconds(2), .awake) catch {};
@@ -250,8 +338,11 @@ fn consume(self: *Self) !void {
         // The push socket is only mutated by the reconnect path, which runs after
         // this returns an error. If it's null the connection isn't up — signal a
         // reconnect rather than unwrapping null.
-        const r = if (self.sub_reader) |*rd| rd else return error.RedisNotConnected;
-        const frame = try readSubFrame(r, self.allocator) orelse continue;
+        const r = if (self.sub_reader) |*rd| &rd.interface else return error.RedisNotConnected;
+        // EOF (null frame) means the connection is gone: return so the caller
+        // reconnects and re-subscribes. Treating it as "no frame, keep reading"
+        // spins forever on a dead socket and nothing is ever re-subscribed.
+        const frame = try readSubFrame(r, self.allocator) orelse return error.RedisNotConnected;
         if (std.mem.eql(u8, frame.kind, "message") and frame.elements.len >= 3) {
             self.dispatch(frame.elements[1], frame.elements[2]);
         }
@@ -340,6 +431,9 @@ fn encodeCommand(w: *std.Io.Writer, args: []const []const u8) !void {
 
 fn execCommand(w: *std.Io.Writer, args: []const []const u8) !void {
     try encodeCommand(w, args);
+    // The stream writer buffers; without an explicit flush the RESP command
+    // never reaches the socket and the reply read blocks forever.
+    try w.flush();
 }
 
 /// Reads a push frame from a subscribe connection. Returns null on stream end.

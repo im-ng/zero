@@ -6,7 +6,6 @@ const container = root.container;
 const migration = root.migration;
 const migrate = root.migrate;
 const utils = root.utils;
-const dateTime = root.zdt.Datetime;
 
 const zeroTable = struct {
     epoch: i64,

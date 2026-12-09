@@ -1,7 +1,6 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const root = @import("zero.zig");
-const dotenv = root.dotenv;
 const constants = root.constants;
 const utils = root.utils;
 
@@ -59,8 +58,121 @@ pub fn callOutConfigLoads(self: *Self) !void {
     self.log.info(self.loadMessage);
 }
 
+const LoadOptions = struct { override: bool = false };
+
+/// Parse one .env line into `env_map`. `Environ.Map.put` copies both slices, so
+/// the temporary value buffer can be freed at the end of this call.
+fn parseEnvLine(
+    allocator: std.mem.Allocator,
+    env_map: *std.process.Environ.Map,
+    line: []const u8,
+    options: LoadOptions,
+) !void {
+    const trimmed = std.mem.trimStart(u8, line, " \t\r");
+    if (trimmed.len == 0 or trimmed[0] == '#') {
+        return;
+    }
+
+    const eq = std.mem.indexOfScalar(u8, trimmed, '=') orelse return error.InvalidValue;
+    const key = std.mem.trim(u8, trimmed[0..eq], " \t");
+    if (key.len == 0 or (!std.ascii.isAlphabetic(key[0]) and key[0] != '_')) {
+        return error.InvalidKey;
+    }
+    for (key[1..]) |c| {
+        if (!std.ascii.isAlphanumeric(c) and c != '_' and c != '.') {
+            return error.InvalidKey;
+        }
+    }
+
+    var value: std.ArrayList(u8) = .empty;
+    defer value.deinit(allocator);
+
+    var rest = std.mem.trimStart(u8, trimmed[eq + 1 ..], " \t");
+    if (rest.len > 0 and (rest[0] == '\'' or rest[0] == '"')) {
+        const quote = rest[0];
+        var i: usize = 1;
+        var closed = false;
+        while (i < rest.len) : (i += 1) {
+            const c = rest[i];
+            if (quote == '\'') {
+                if (c == '\'') {
+                    closed = true;
+                    i += 1;
+                    break;
+                }
+                try value.append(allocator, c);
+            } else if (c == '\\') {
+                i += 1;
+                if (i >= rest.len) {
+                    return error.InvalidValue;
+                }
+                switch (rest[i]) {
+                    'n' => try value.append(allocator, '\n'),
+                    '\\', '"', '\'', '$', ' ' => try value.append(allocator, rest[i]),
+                    else => return error.InvalidValue,
+                }
+            } else if (c == '"') {
+                closed = true;
+                i += 1;
+                break;
+            } else {
+                try value.append(allocator, c);
+            }
+        }
+        if (!closed) {
+            return error.InvalidValue;
+        }
+        const tail = std.mem.trimStart(u8, rest[i..], " \t");
+        if (tail.len > 0 and tail[0] != '#') {
+            return error.InvalidValue;
+        }
+    } else {
+        var end = rest.len;
+        for (rest, 0..) |c, i| {
+            if (c == '#' and i > 0 and (rest[i - 1] == ' ' or rest[i - 1] == '\t')) {
+                end = i;
+                break;
+            }
+        }
+        rest = std.mem.trimEnd(u8, rest[0..end], " \t\r");
+        try value.appendSlice(allocator, rest);
+    }
+
+    if (!options.override and env_map.contains(key)) {
+        return;
+    }
+    try env_map.put(key, value.items);
+}
+
+fn loadEnvFromText(
+    allocator: std.mem.Allocator,
+    env_map: *std.process.Environ.Map,
+    text: []const u8,
+    options: LoadOptions,
+) !void {
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |raw| {
+        try parseEnvLine(allocator, env_map, std.mem.trimEnd(u8, raw, "\r"), options);
+    }
+}
+
+/// Load a .env file. A missing path returns error.FileNotFound, which the
+/// default load propagates and the override load turns into a status message.
+/// The 1 MiB cap keeps a bad file from consuming unbounded memory.
+fn loadEnvFile(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    env_map: *std.process.Environ.Map,
+    path: []const u8,
+    options: LoadOptions,
+) !void {
+    const content = try std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(1 << 20));
+    defer allocator.free(content);
+    try loadEnvFromText(allocator, env_map, content, options);
+}
+
 fn loadDefaultEnv(self: *Self) !void {
-    try dotenv.loadFrom(self.allocator, utils.io, self.environments, defaultFile, .{});
+    try loadEnvFile(self.allocator, utils.io, self.environments, defaultFile, .{});
 }
 
 fn loadEnvironmentOverrides(self: *Self) !void {
@@ -74,7 +186,7 @@ fn loadEnvironmentOverrides(self: *Self) !void {
         finalEnvFile = defaultFile;
     }
 
-    dotenv.loadFrom(
+    loadEnvFile(
         self.allocator,
         utils.io,
         self.environments,
@@ -344,4 +456,82 @@ test "getAsInt returns error for non-numeric value" {
 
     const result: anyerror!u16 = cfg.getAsInt("PATH");
     try std.testing.expectError(error.InvalidCharacter, @as(anyerror!u16, result));
+}
+
+test "env loader ignores comments and blank lines" {
+    const allocator = std.testing.allocator;
+    var emap = std.process.Environ.Map.init(allocator);
+    defer emap.deinit();
+
+    const input =
+        \\# a comment
+        \\
+        \\KEY=value
+        \\OTHER = spaced
+    ;
+    try loadEnvFromText(allocator, &emap, input, .{});
+
+    try std.testing.expectEqualStrings("value", emap.get("KEY").?);
+    try std.testing.expectEqualStrings("spaced", emap.get("OTHER").?);
+}
+
+test "env loader keeps hashes inside quotes and strips inline comments" {
+    const allocator = std.testing.allocator;
+    var emap = std.process.Environ.Map.init(allocator);
+    defer emap.deinit();
+
+    const input =
+        \\A="keep # hash"
+        \\B='single # hash'
+        \\C=plain # trailing comment
+        \\D=not_quoted_with_#_hash_in_value
+    ;
+    try loadEnvFromText(allocator, &emap, input, .{});
+
+    try std.testing.expectEqualStrings("keep # hash", emap.get("A").?);
+    try std.testing.expectEqualStrings("single # hash", emap.get("B").?);
+    try std.testing.expectEqualStrings("plain", emap.get("C").?);
+    try std.testing.expectEqualStrings("not_quoted_with_#_hash_in_value", emap.get("D").?);
+}
+
+test "env loader handles escapes and empty values" {
+    const allocator = std.testing.allocator;
+    var emap = std.process.Environ.Map.init(allocator);
+    defer emap.deinit();
+
+    const input =
+        \\A=
+        \\B="two\nlines"
+        \\C="a\"quote"
+    ;
+    try loadEnvFromText(allocator, &emap, input, .{});
+
+    try std.testing.expectEqualStrings("", emap.get("A").?);
+    try std.testing.expectEqualStrings("two\nlines", emap.get("B").?);
+    try std.testing.expectEqualStrings("a\"quote", emap.get("C").?);
+}
+
+test "env loader honors override" {
+    const allocator = std.testing.allocator;
+    var emap = std.process.Environ.Map.init(allocator);
+    defer emap.deinit();
+    try emap.put("KEY", "existing");
+
+    try loadEnvFromText(allocator, &emap, "KEY=from-file\nNEW=yes\n", .{});
+    try std.testing.expectEqualStrings("existing", emap.get("KEY").?);
+    try std.testing.expectEqualStrings("yes", emap.get("NEW").?);
+
+    try loadEnvFromText(allocator, &emap, "KEY=from-file\n", .{ .override = true });
+    try std.testing.expectEqualStrings("from-file", emap.get("KEY").?);
+}
+
+test "env loader reports a missing file" {
+    const allocator = std.testing.allocator;
+    var emap = std.process.Environ.Map.init(allocator);
+    defer emap.deinit();
+
+    try std.testing.expectError(
+        error.FileNotFound,
+        loadEnvFile(allocator, std.testing.io, &emap, "./configs/.env.missing-test-file", .{}),
+    );
 }

@@ -77,7 +77,7 @@ pub fn runHook(
             defer allocator.free(dlq);
             container.metricz.dlq(.{ .topic = subject, .consumer = "dlq" }) catch {};
             if (container.pubSub) |ps| {
-                ps.Publish(dlq, payload) catch |dlerr| {
+                ps.publish(dlq, payload) catch |dlerr| {
                     container.log.Any(allocator, dlerr);
                     return .failed;
                 };

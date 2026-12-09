@@ -1,0 +1,41 @@
+# syntax=docker/dockerfile:1
+
+# ---- builder ----
+FROM ubuntu:24.04 AS builder
+
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates curl xz-utils build-essential pkg-config \
+        librdkafka-dev libssl-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install Zig 0.17.0 (the single supported toolchain line).
+ARG ZIG_VERSION=0.17.0
+RUN curl -fSL "https://ziglang.org/download/${ZIG_VERSION}/zig-linux-x86_64-${ZIG_VERSION}.tar.xz" \
+        -o /tmp/zig.tar.xz \
+    && tar -xJf /tmp/zig.tar.xz -C /usr/local \
+    && mv /usr/local/zig-linux-x86_64-${ZIG_VERSION} /usr/local/zig \
+    && rm /tmp/zig.tar.xz
+ENV PATH="/usr/local/zig:${PATH}"
+
+WORKDIR /src
+COPY . .
+RUN zig build --release=fast
+
+# ---- runtime ----
+FROM debian:bookworm-slim AS runtime
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates librdkafka1 libssl3 \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --create-home --uid 10001 --shell /usr/sbin/nologin zero
+
+WORKDIR /app
+COPY --from=builder /src/zig-out/bin/zero /usr/local/bin/zero
+COPY --from=builder /src/configs /app/configs
+RUN chown -R zero:zero /app
+
+USER zero
+EXPOSE 8080
+ENV HTTP_PORT=8080
+ENTRYPOINT ["/usr/local/bin/zero"]

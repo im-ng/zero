@@ -707,8 +707,10 @@ pub fn destroy(self: *Self) void {
 
     // SQLite datasource: closes every pooled connection and frees the struct
     // allocated by `loadSQLite` / `SQLite.init` (deinit frees it itself).
-    if (self.SQLite) |sqlite| {
-        sqlite.deinit();
+    if (comptime build_options.sqlite) {
+        if (self.SQLite) |sqlite| {
+            sqlite.deinit();
+        }
     }
 
     // In-process OLAP engine (DuckDB): closes the C database/connection and the

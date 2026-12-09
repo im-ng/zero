@@ -9,6 +9,7 @@
       <th style="padding: 12px; border: 1px solid #ddd;">Coverage</th>
       <th style="padding: 12px; border: 1px solid #ddd;">Stability</th>
       <th style="padding: 12px; border: 1px solid #ddd;">Build Status</th>
+      <th style="padding: 12px; border: 1px solid #ddd;">OpenSSF</th>
     </tr>
     <tr style="text-align: center;">
       <td style="padding: 12px; border: 1px solid #ddd;"><a href="https://zerofmk.in">zerofmk.in</a></td>
@@ -16,6 +17,7 @@
       <td style="padding: 12px; border: 1px solid #ddd;"><img src="https://img.shields.io/badge/Coverage-89%25-green" alt="Coverage"></td>
       <td style="padding: 12px; border: 1px solid #ddd;"><a href="https://im-ng.github.io/zero-extended/"><img src="https://img.shields.io/badge/soak_%2B_chaos_tests-13_services-green" alt="Soak and chaos tests"></a></td>
       <td style="padding: 12px; border: 1px solid #ddd;"><a href="https://github.com/im-ng/zero/workflows/CI/badge.svg"><img src="https://github.com/im-ng/zero/workflows/CI/badge.svg" alt="Build Status"></a></td>
+      <td style="padding: 12px; border: 1px solid #ddd;"><a href="https://api.securityscorecards.dev/projects/github.com/im-ng/zero"><img src="https://api.securityscorecards.dev/projects/github.com/im-ng/zero/badge" alt="OpenSSF Scorecard"></a></td>
     </tr>
   </table>
 </p>
@@ -35,11 +37,12 @@
 > [!note]
 > Zero is pre-1.0 and releases often as the core API settles. For production today,
 > pin the `stable-*` branch or a tagged release; `0.5.5` is the target where the
-> public API is considered stable enough for production load.
+> public API is considered stable enough for production load. The current
+> candidate is **v0.5.5-rc1**.
 
 | Branch            | Zero Version | Zig Support | Use it for      |
 | ----------------- | ------------ | ----------- | --------------- |
-| **main**          | 0.5.4        | 0.17.0      | latest features |
+| **main**          | 0.5.5-rc1    | 0.17.0      | latest features |
 | **stable-0.16.0** | 0.5.3        | 0.16.0      | stable features |
 | **stable-0.15.2** | 0.0.3        | 0.15.2      | older toolchain |
 
@@ -99,13 +102,12 @@ Install a specific version:
 sh install.sh v0.5.3
 ```
 
-The prebuilt binary dynamically links libc plus `librdkafka` and OpenSSL
-(`libssl`/`libcrypto`). If `zero --version` fails with a missing shared library,
-install them:
+The prebuilt binary is the migrator CLI. It dynamically links libc only —
+no OpenSSL, no librdkafka. If `zero --version` fails with a missing shared
+library, check your glibc version:
 
 ```bash
-apt install librdkafka-dev libssl-dev   # Debian/Ubuntu
-brew install rdkafka openssl            # macOS
+apt install libc6   # Debian/Ubuntu
 ```
 
 `duckdb` is only needed for `zero migrator` and DuckDB-backed features:
@@ -153,7 +155,7 @@ See [feature parity](https://zerofmk.in/parity) for the full roadmap.
 ## What's New in 0.5.4
 
 Zero 0.5.4 requires Zig 0.17.0. Full detail is in the
-[release notes](./RELEASE_NOTES_0.5.4.md).
+[release notes](https://zerofmk.in/release-notes.html).
 
 - **Zig 0.17**: `App.new(allocator, io, em)` passes the process I/O reactor into
   `container` and `Context`. Examples and build scripts moved to the new
@@ -164,7 +166,7 @@ Zero 0.5.4 requires Zig 0.17.0. Full detail is in the
   flag. All teardown runs on the main thread.
 
 - **Outbound deadlines**: `SERVICE_<NAME>_TIMEOUT_MS` is enforced. A stalled
-  downstream returns `error.RequestTimeout`. `PublishWithKey` carries a
+  downstream returns `error.RequestTimeout`. `publishWithKey` carries a
   partition key for Kafka. See [Resilience](https://zerofmk.in/resilience).
 
 - **SQLite pool and WAL**: Requests borrow a pooled connection and queue when
@@ -412,7 +414,7 @@ Build one-shot commands or long-running migrations without an HTTP server:
 ```zig
 pub fn main(init: std.process.Init) !void {
     const app = try zero.App.newCmd(allocator, init.io, init.environ_map);
-    try app.SubCommand("migrate", runMigration, .{ .description = "run migrations" });
+    try app.subCommand("migrate", runMigration, .{ .description = "run migrations" });
     try app.runCmd(init.minimal.args);
 }
 ```
@@ -421,7 +423,7 @@ See [CLI Mode](https://zerofmk.in/cli).
 
 ## Testing
 
-Handlers are plain functions over `*Context`, so they're trivial to unit test. The framework's own suite runs 130+ tests with coverage; the harness is documented in [Testing](https://zerofmk.in/testing):
+Handlers are plain functions over `*Context`, so they're trivial to unit test. The framework's own suite runs 230+ tests with coverage; the harness is documented in [Testing](https://zerofmk.in/testing):
 
 ```zig
 test "health responds ok" {
@@ -452,7 +454,7 @@ ENTRYPOINT ["/app"]
 
 | Branch            | Version               | Remarks            |
 | ----------------- | --------------------- | ------------------ |
-| **main**          | 0.5.4+ (experimental) | Zig 0.17.0         |
+| **main**          | 0.5.5-rc1             | Zig 0.17.0         |
 | **v0.5.3**        | Stable (experimental) | Zig 0.16.0         |
 | **stable-0.15.2** | 0.15.2                | Legacy/Handwritten |
 
@@ -462,7 +464,7 @@ For stable work prefer the `v0.5.3` tag; `main` tracks the 0.17 experimental bas
 
 ```
 src/                  framework source (App, Context, container, datasource, pubsub, …)
-examples/             26 runnable example apps
+examples/             34 runnable example apps
 configs/.env          per-environment configuration
 static/               embedded swagger UI + framework assets
 build.zig             build wiring (test / integration / validation / bench)

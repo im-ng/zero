@@ -36,3 +36,11 @@ spec/
 sessions/
 libs/
 guides/
+
+# Working documents and presentation drafts (kept out of the public repo)
+OBSERVATIONS.md
+GROWTH.md
+repo-clean-up.md
+growth/
+slides/
+slides-2/

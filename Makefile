@@ -26,6 +26,9 @@ safe: #target for sqlite based examples
 
 base:
 	zig build -Dcpu=baseline --release=safe --summary all
+
+base-linux-amd:
+	zig build -Dkafka=false -Dduckdb=false -Dcpu=baseline --release=small --summary all
 	
 coverage:
 	zig build test -Dcoverage --summary all

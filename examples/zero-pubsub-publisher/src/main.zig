@@ -36,7 +36,7 @@ fn index(ctx: *Context) !void {
         \\ PubSub Publisher Demo - Zero Framework
         \\ =================================
         \\
-        \\ Publishes through the unified ctx.pubsub interface. The backend
+        \\ Publishes through the unified ctx.PubSub handle. The backend
         \\ (Kafka / MQTT / NATS) is selected by PUBSUB_BACKEND in configs/.env.
         \\
         \\ GET  /publish?message=hello&topic=zero   publish via query string
@@ -62,7 +62,7 @@ fn publish(ctx: *Context) !void {
         return;
     }
 
-    ctx.pubsub.Publish(topic, message) catch |err| {
+    ctx.PubSub.publish(topic, message) catch |err| {
         try ctx.response.json(.{ .status = "error", .message = @errorName(err) }, .{});
         return;
     };
@@ -73,7 +73,7 @@ fn publish(ctx: *Context) !void {
 fn publishHeartbeat(ctx: *Context) !void {
     if (!ctx.getPubSubAvailability()) return;
     const ts = utils.sqlTimestampz(ctx.allocator) catch "heartbeat";
-    ctx.pubsub.Publish(default_topic, ts) catch |err| {
+    ctx.PubSub.publish(default_topic, ts) catch |err| {
         ctx.info(@errorName(err));
     };
 }

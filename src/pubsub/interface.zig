@@ -14,8 +14,8 @@ pub const Message = union(enum) {
 
 /// Unified pub/sub interface (type-erased VTable).
 /// Wraps any configured backend (MQTT, Kafka, NATS) behind a stable
-/// function-pointer table. Handler code uses `ctx.pubsub.Publish(...)` /
-/// `ctx.pubsub.subscribe(...)` without knowing or reading the backend.
+/// function-pointer table. Handler code uses `ctx.PubSub.publish(...)` /
+/// `ctx.PubSub.subscribe(...)` without knowing or reading the backend.
 pub const Interface = struct {
     ptr: *anyopaque,
     vtable: *const VTable,
@@ -34,14 +34,44 @@ pub const Interface = struct {
         subscribe: *const fn (*anyopaque, []const u8, *const fn (*root.Context) anyerror!void) anyerror!void,
     };
 
-    /// Publish without a partition key. Preserved for existing callers.
-    pub fn Publish(self: Interface, subject: []const u8, payload: []const u8) !void {
+    /// Build a handle for an app that configured no pub/sub backend. It is what
+    /// `ctx.PubSub` holds in that case, so handler code can call `publish` and
+    /// `subscribe` unconditionally. Both return `error.PubSubNotConfigured`,
+    /// and `ptr` is never dereferenced.
+    pub fn unconfigured() Interface {
+        return .{ .ptr = undefined, .vtable = &unconfigured_vtable };
+    }
+
+    const unconfigured_vtable = VTable{
+        .publish = unconfiguredPublish,
+        .subscribe = unconfiguredSubscribe,
+    };
+
+    fn unconfiguredPublish(
+        _: *anyopaque,
+        _: []const u8,
+        _: []const u8,
+        _: ?[]const u8,
+    ) anyerror!void {
+        return error.PubSubNotConfigured;
+    }
+
+    fn unconfiguredSubscribe(
+        _: *anyopaque,
+        _: []const u8,
+        _: *const fn (*root.Context) anyerror!void,
+    ) anyerror!void {
+        return error.PubSubNotConfigured;
+    }
+
+    /// Publish without a partition key.
+    pub fn publish(self: Interface, subject: []const u8, payload: []const u8) !void {
         return self.vtable.publish(self.ptr, subject, payload, null);
     }
 
     /// Publish with a partition key. Kafka routes messages with the same key
     /// to the same partition, preserving order. Other backends ignore the key.
-    pub fn PublishWithKey(
+    pub fn publishWithKey(
         self: Interface,
         subject: []const u8,
         payload: []const u8,
@@ -52,14 +82,14 @@ pub const Interface = struct {
 
     /// Bounded retry policy for outbound publishes. On a transient
     /// publish failure, retries up to `attempts` times, sleeping `backoff_ms`
-    /// between tries. `attempts == 1` (the default) is equivalent to `Publish`.
+    /// between tries. `attempts == 1` (the default) is equivalent to `publish`.
     /// The caller's `io` is required so the backoff can suspend the task.
     pub const RetryOptions = struct {
         attempts: usize = 1,
         backoff_ms: u64 = 0,
     };
 
-    pub fn PublishRetrying(
+    pub fn publishRetrying(
         self: Interface,
         io: std.Io,
         subject: []const u8,
@@ -114,11 +144,25 @@ test "publish forwards the partition key through the vtable" {
     const vtable = Interface.VTable{ .publish = Recorder.publish, .subscribe = Recorder.subscribe };
     const iface = Interface{ .ptr = &state, .vtable = &vtable };
 
-    try iface.PublishWithKey("orders", "{}", "customer-42");
+    try iface.publishWithKey("orders", "{}", "customer-42");
     try std.testing.expectEqualStrings("orders", Recorder.subject_seen);
     try std.testing.expectEqualStrings("customer-42", Recorder.key_seen.?);
 
-    // The legacy Publish path must still forward null.
-    try iface.Publish("orders", "{}");
+    // The key-less publish path must still forward null.
+    try iface.publish("orders", "{}");
     try std.testing.expect(Recorder.key_seen == null);
+}
+
+test "an unconfigured handle fails every call with PubSubNotConfigured" {
+    // `ptr` is undefined on purpose: the unconfigured vtable must return before
+    // it looks at the backend.
+    const ps = Interface.unconfigured();
+
+    const Hook = struct {
+        fn hook(_: *root.Context) anyerror!void {}
+    };
+
+    try std.testing.expectError(error.PubSubNotConfigured, ps.publish("orders", "{}"));
+    try std.testing.expectError(error.PubSubNotConfigured, ps.publishWithKey("orders", "{}", "k"));
+    try std.testing.expectError(error.PubSubNotConfigured, ps.subscribe("orders", Hook.hook));
 }

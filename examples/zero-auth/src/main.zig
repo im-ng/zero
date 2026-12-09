@@ -68,8 +68,8 @@ fn jsonResponse(ctx: *Context) !void {
 
 pub fn basicResponse(ctx: *Context) !void {
     // retrieve the claims
-    const claims = try ctx.getUsername();
-    try ctx.json(claims.?);
+    const username = (try ctx.getUsername()) orelse "";
+    try ctx.json(username);
 }
 
 pub fn apiKeyResponse(ctx: *Context) !void {

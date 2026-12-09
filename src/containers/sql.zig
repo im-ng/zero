@@ -74,6 +74,7 @@ pub fn loadSQL(c: *Container) !void {
     }
 
     if (std.mem.eql(u8, dialect, "sqlite") == true) {
+        if (comptime !build_options.sqlite) return error.FeatureDisabled;
         try loadSQLite(c);
         return;
     }
@@ -252,6 +253,8 @@ pub fn loadSQL(c: *Container) !void {
 }
 
 pub fn loadSQLite(c: *Container) !void {
+    if (comptime !build_options.sqlite) return;
+
     // `create` calls this once via loadSQL (when DB_DIALECT=sqlite) and again
     // unconditionally below. Guarding avoids opening a second set of pooled
     // connections and overwriting — and leaking — the first one.
