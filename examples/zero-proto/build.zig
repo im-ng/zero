@@ -6,8 +6,9 @@ pub fn build(b: *std.Build) void {
 
     const kafka = b.option(bool, "kafka", "Enable Kafka/RDKafka pub-sub support (default on)") orelse true;
     const duckdb = b.option(bool, "duckdb", "Enable DuckDB in-process OLAP support (default on)") orelse true;
+    const sqlite = b.option(bool, "sqlite", "Enable SQLite in-process SQL support (default on)") orelse true;
 
-    const zero = b.dependency("zero", .{ .kafka = kafka, .duckdb = duckdb });
+    const zero = b.dependency("zero", .{ .kafka = kafka, .duckdb = duckdb, .sqlite = sqlite });
     // `protobuf` is needed only at build time for the codegen step below. At
     // compile time the generated structs reach the codec through `zero.protobuf`
     // (the `zero` framework re-exports it), so the example never imports the

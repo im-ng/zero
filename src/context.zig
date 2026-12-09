@@ -1,5 +1,6 @@
 const std = @import("std");
 const root = @import("zero.zig");
+const build_options = @import("build_options");
 const otel = root.otel;
 const httpz = root.httpz;
 const zeroClient = root.client;
@@ -106,16 +107,20 @@ pub const Context = struct {
             const session = try root.MySQL.createSession(c.allocator, container.MySQL.?);
             c.SQL = root.Datasource.init(session, .mysql, container.datasource.breaker, container.metricz);
         } else if (container.SQLite != null) {
-            // SQLite has a real connection pool now: each request borrows a
-            // connection per call, so WAL readers run alongside a writer and
-            // last-id/rows state stays isolated to this session.
-            const session = try root.SQLite.createSession(c.allocator, container.SQLite.?);
-            c.SQL = root.Datasource.init(
-                session,
-                .sqlite,
-                container.datasource.breaker,
-                container.metricz,
-            );
+            if (comptime build_options.sqlite) {
+                // SQLite has a real connection pool now: each request borrows a
+                // connection per call, so WAL readers run alongside a writer and
+                // last-id/rows state stays isolated to this session.
+                const session = try root.SQLite.createSession(c.allocator, container.SQLite.?);
+                c.SQL = root.Datasource.init(
+                    session,
+                    .sqlite,
+                    container.datasource.breaker,
+                    container.metricz,
+                );
+            } else {
+                unreachable;
+            }
         } else if (container.DuckDB != null or container.ClickHouse != null or
             container.DuckGres != null)
         {

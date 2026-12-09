@@ -23,7 +23,7 @@ pub const gql = @import("graphql.zig");
 // C declarations are generated at build time (translate-c Translator) and
 // exposed directly at the module root, C names unwrapped.
 pub const rdkafka = if (build_options.kafka) @import("cimport") else struct {};
-pub const sqlitez = @import("sqlite");
+pub const sqlitez = if (build_options.sqlite) @import("sqlite") else struct {};
 
 pub const protobuf = @import("protobuf");
 
@@ -69,7 +69,7 @@ pub const rbac = @import("mw/rbac.zig");
 pub const rdz = @import("datasource/rdz.zig");
 pub const SQL = @import("datasource/sql/SQL.zig");
 
-pub const SQLite = @import("datasource/sql/sqlite.zig");
+pub const SQLite = if (build_options.sqlite) @import("datasource/sql/sqlite.zig") else struct {};
 
 pub const DuckDB = if (build_options.duckdb) @import("datasource/sql/duckdb.zig").DuckDB else struct {};
 pub const DuckGres = @import("datasource/sql/duckgres.zig").DuckGres;

@@ -74,12 +74,13 @@
             .hash = "sqlite-3.48.1-F2R_azKdDgAI2lUmmktjoMnMkLm9iafo3FOvjbrZy-_k",
         },
         .cronz = .{
-            .url = "git+https://github.com/im-ng/cronz.git#19fae8f8d6fb680bbba77ed01307aaae90785f05",
-            .hash = "cronz-0.3.0-pdBYEpNZAADZwxuBYnuNOOukjCDjn53VFmSzOgQM038C",
+            .url = "git+https://github.com/im-ng/cronz.git#dead41397fef5de107883b88813a08b27ea3eada",
+            .hash = "cronz-0.3.0-pdBYEhReAAAZl4A2n3zFQWoQPN2zNqFd2mAEJ0VfaftS",
         },
     },
     .paths = .{
         "build.zig",
+        "build_common.zig",
         "build.zig.zon",
         "src",
     },

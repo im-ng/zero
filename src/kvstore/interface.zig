@@ -1,5 +1,6 @@
 const std = @import("std");
 const root = @import("../zero.zig");
+const build_options = @import("build_options");
 const service = root.circuit_breaker;
 
 /// Backend implementations available through the `KVStore` interface.
@@ -44,7 +45,7 @@ pub const KVStore = struct {
             .redis => @as(*redis.KVRedis, @ptrCast(@alignCast(self.ptr))).deinit(allocator),
             .nats_kv => @as(*natskv.KVNats, @ptrCast(@alignCast(self.ptr))).deinit(allocator),
             .memory => @as(*memory.KVMemory, @ptrCast(@alignCast(self.ptr))).deinit(),
-            .sqlite => @as(*sqlite.KVSQLite, @ptrCast(@alignCast(self.ptr))).deinit(allocator),
+            .sqlite => if (comptime build_options.sqlite) @as(*sqlite.KVSQLite, @ptrCast(@alignCast(self.ptr))).deinit(allocator) else unreachable,
         }
         allocator.destroy(self);
     }
@@ -55,7 +56,7 @@ pub const KVStore = struct {
             .redis => @as(*redis.KVRedis, @ptrCast(@alignCast(self.ptr))).get(ctx, key),
             .nats_kv => @as(*natskv.KVNats, @ptrCast(@alignCast(self.ptr))).get(ctx, key),
             .memory => @as(*memory.KVMemory, @ptrCast(@alignCast(self.ptr))).get(ctx, key),
-            .sqlite => @as(*sqlite.KVSQLite, @ptrCast(@alignCast(self.ptr))).get(ctx, key),
+            .sqlite => if (comptime build_options.sqlite) @as(*sqlite.KVSQLite, @ptrCast(@alignCast(self.ptr))).get(ctx, key) else unreachable,
         } catch |e| {
             if (self.breaker) |*b| {
                 b.recordFailure();
@@ -74,7 +75,7 @@ pub const KVStore = struct {
             .redis => @as(*redis.KVRedis, @ptrCast(@alignCast(self.ptr))).set(ctx, key, value),
             .nats_kv => @as(*natskv.KVNats, @ptrCast(@alignCast(self.ptr))).set(ctx, key, value),
             .memory => @as(*memory.KVMemory, @ptrCast(@alignCast(self.ptr))).set(ctx, key, value),
-            .sqlite => @as(*sqlite.KVSQLite, @ptrCast(@alignCast(self.ptr))).set(ctx, key, value),
+            .sqlite => if (comptime build_options.sqlite) @as(*sqlite.KVSQLite, @ptrCast(@alignCast(self.ptr))).set(ctx, key, value) else unreachable,
         }) catch |e| {
             if (self.breaker) |*b| {
                 b.recordFailure();
@@ -92,7 +93,7 @@ pub const KVStore = struct {
             .redis => @as(*redis.KVRedis, @ptrCast(@alignCast(self.ptr))).delete(ctx, key),
             .nats_kv => @as(*natskv.KVNats, @ptrCast(@alignCast(self.ptr))).delete(ctx, key),
             .memory => @as(*memory.KVMemory, @ptrCast(@alignCast(self.ptr))).delete(ctx, key),
-            .sqlite => @as(*sqlite.KVSQLite, @ptrCast(@alignCast(self.ptr))).delete(ctx, key),
+            .sqlite => if (comptime build_options.sqlite) @as(*sqlite.KVSQLite, @ptrCast(@alignCast(self.ptr))).delete(ctx, key) else unreachable,
         }) catch |e| {
             if (self.breaker) |*b| {
                 b.recordFailure();
@@ -110,7 +111,7 @@ pub const KVStore = struct {
             .redis => @as(*redis.KVRedis, @ptrCast(@alignCast(self.ptr))).exists(ctx, key),
             .nats_kv => @as(*natskv.KVNats, @ptrCast(@alignCast(self.ptr))).exists(ctx, key),
             .memory => @as(*memory.KVMemory, @ptrCast(@alignCast(self.ptr))).exists(ctx, key),
-            .sqlite => @as(*sqlite.KVSQLite, @ptrCast(@alignCast(self.ptr))).exists(ctx, key),
+            .sqlite => if (comptime build_options.sqlite) @as(*sqlite.KVSQLite, @ptrCast(@alignCast(self.ptr))).exists(ctx, key) else unreachable,
         } catch |e| {
             if (self.breaker) |*b| {
                 b.recordFailure();
@@ -129,7 +130,7 @@ pub const KVStore = struct {
             .redis => @as(*redis.KVRedis, @ptrCast(@alignCast(self.ptr))).expire(ctx, key, ms),
             .nats_kv => @as(*natskv.KVNats, @ptrCast(@alignCast(self.ptr))).expire(ctx, key, ms),
             .memory => @as(*memory.KVMemory, @ptrCast(@alignCast(self.ptr))).expire(ctx, key, ms),
-            .sqlite => @as(*sqlite.KVSQLite, @ptrCast(@alignCast(self.ptr))).expire(ctx, key, ms),
+            .sqlite => if (comptime build_options.sqlite) @as(*sqlite.KVSQLite, @ptrCast(@alignCast(self.ptr))).expire(ctx, key, ms) else unreachable,
         }) catch |e| {
             if (self.breaker) |*b| {
                 b.recordFailure();
@@ -177,6 +178,7 @@ pub fn build(container: *root.container, backend: Backend, opts: Options) !*KVSt
             store.* = KVStore.init(b, .nats_kv, breaker);
         },
         .sqlite => {
+            if (comptime !build_options.sqlite) return error.FeatureDisabled;
             if (container.SQLite == null) return error.SQLiteNotConfigured;
             const b = try container.allocator.create(sqlite.KVSQLite);
             b.* = .{ .db = container.SQLite.?, .allocator = container.allocator };
@@ -189,4 +191,4 @@ pub fn build(container: *root.container, backend: Backend, opts: Options) !*KVSt
 pub const redis = @import("redis.zig");
 pub const natskv = @import("natskv.zig");
 pub const memory = @import("memory.zig");
-pub const sqlite = @import("sqlite.zig");
+pub const sqlite = if (build_options.sqlite) @import("sqlite.zig") else struct {};

@@ -51,6 +51,8 @@ builds. Also rebuild an example that uses your change (`zig build` inside `examp
 - Zig **0.17.0** is pinned in `build.zig.zon`. Earlier versions are not supported on this branch.
 - `librdkafka` must be installed (`apt install librdkafka-dev` or `brew install librdkafka`). It is
   always linked as a weak library, so a build without it fails.
+- SQLite is optional like Kafka and DuckDB. Pass `-Dsqlite=false` to drop the
+  module and its native driver. It defaults to on, and examples forward the flag.
 - Run `make clean` before you switch Zig versions. A stale cache causes build failures and runtime
   corruption.
 - CI and releases target Linux x86_64 and aarch64 only.
@@ -123,6 +125,8 @@ zig build --release=fast    # release build
 
 - `src/zero.zig` re-exports every public type. `src/app.zig` holds `App`, `src/context.zig` holds
   the per-request `Context`, and `src/containers/` holds the backend wiring.
+- `build.zig` is orchestration only. `build_common.zig` resolves every dependency and wires it
+  into the `zero`, test, integration, validation and bench modules. Add new deps there.
 - Backends live in `src/datasource/` (SQL, NoSQL, time-series, search, graph, Redis), `src/pubsub/`,
   `src/filestore/` and `src/kvstore/`. The outbound HTTP client is in `src/service/`.
 - Each app in `examples/` has its own `build.zig` and builds on its own. `README.md` lists them.

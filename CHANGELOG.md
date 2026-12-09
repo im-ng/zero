@@ -65,6 +65,13 @@ CPU (the v0.5.4 binaries crashed with SIGILL on CPUs without AVX-512).
   reconnect-heal path.
 - **Deployment assets** — release Dockerfile, CI soak image, and the
   `charts/zero` Helm chart.
+- **Build wiring** — `build.zig` is now orchestration only. `build_common.zig`
+  resolves the dependencies and applies one normalized wiring set to the `zero`
+  module and the test, integration, validation and bench modules.
+- **Optional SQLite** — `-Dsqlite=false` drops the SQLite module and its native
+  driver, like `-Dkafka=false` and `-Dduckdb=false`. It defaults to on; examples
+  forward the flag. Configured SQLite dialects and KV stores fail fast with
+  `error.FeatureDisabled` when it is off.
 - **Fewer dependencies** — `dotenv`, `zig-regexp` and the internal cron
   scheduler are gone. `.env` files are parsed in `src/config.zig`; `${VAR}`
   expansion, multiline quoted values and `export` prefixes are no longer

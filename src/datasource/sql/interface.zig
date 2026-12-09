@@ -192,12 +192,12 @@ pub const Interface = struct {
         }
         const start = utils.nowMonotonic();
         const r = switch (self.dialect) {
-            .sqlite => @as(*SQLite, @ptrCast(@alignCast(self.ptr))).queryRow(
+            .sqlite => if (comptime build_options.sqlite) @as(*SQLite, @ptrCast(@alignCast(self.ptr))).queryRow(
                 ctx,
                 Type,
                 stmt,
                 args,
-            ),
+            ) else unreachable,
             .postgres => @as(*SQL, @ptrCast(@alignCast(self.ptr))).queryRow(
                 ctx,
                 Type,
@@ -256,12 +256,12 @@ pub const Interface = struct {
         }
         const start = utils.nowMonotonic();
         const r = switch (self.dialect) {
-            .sqlite => @as(*SQLite, @ptrCast(@alignCast(self.ptr))).queryRows(
+            .sqlite => if (comptime build_options.sqlite) @as(*SQLite, @ptrCast(@alignCast(self.ptr))).queryRows(
                 ctx,
                 Type,
                 stmt,
                 args,
-            ),
+            ) else unreachable,
             .postgres => @as(*SQL, @ptrCast(@alignCast(self.ptr))).queryRows(
                 ctx,
                 Type,
@@ -320,12 +320,12 @@ pub const Interface = struct {
         }
         const start = utils.nowMonotonic();
         const r = switch (self.dialect) {
-            .sqlite => @as(*SQLite, @ptrCast(@alignCast(self.ptr))).queryRowContext(
+            .sqlite => if (comptime build_options.sqlite) @as(*SQLite, @ptrCast(@alignCast(self.ptr))).queryRowContext(
                 ctx,
                 Type,
                 stmt,
                 args,
-            ),
+            ) else unreachable,
             .postgres => @as(*SQL, @ptrCast(@alignCast(self.ptr))).queryRowContext(
                 ctx,
                 Type,
@@ -384,12 +384,12 @@ pub const Interface = struct {
         }
         const start = utils.nowMonotonic();
         const r = switch (self.dialect) {
-            .sqlite => @as(*SQLite, @ptrCast(@alignCast(self.ptr))).queryRowsContext(
+            .sqlite => if (comptime build_options.sqlite) @as(*SQLite, @ptrCast(@alignCast(self.ptr))).queryRowsContext(
                 ctx,
                 Type,
                 stmt,
                 args,
-            ),
+            ) else unreachable,
             .postgres => @as(*SQL, @ptrCast(@alignCast(self.ptr))).queryRowsContext(
                 ctx,
                 Type,
@@ -448,13 +448,13 @@ pub const Interface = struct {
         }
         const start = utils.nowMonotonic();
         const r = switch (self.dialect) {
-            .sqlite => @as(*SQLite, @ptrCast(@alignCast(self.ptr))).selectSlice(
+            .sqlite => if (comptime build_options.sqlite) @as(*SQLite, @ptrCast(@alignCast(self.ptr))).selectSlice(
                 ctx,
                 Type,
                 list,
                 stmt,
                 args,
-            ),
+            ) else unreachable,
             .postgres => @as(*SQL, @ptrCast(@alignCast(self.ptr))).selectSlice(
                 ctx,
                 Type,
@@ -519,11 +519,11 @@ pub const Interface = struct {
         }
         const start = utils.nowMonotonic();
         const r = switch (self.dialect) {
-            .sqlite => @as(*SQLite, @ptrCast(@alignCast(self.ptr))).execWithContext(
+            .sqlite => if (comptime build_options.sqlite) @as(*SQLite, @ptrCast(@alignCast(self.ptr))).execWithContext(
                 ctx,
                 stmt,
                 args,
-            ),
+            ) else unreachable,
             .postgres => @as(*SQL, @ptrCast(@alignCast(self.ptr))).execWithContext(
                 ctx,
                 stmt,
@@ -576,7 +576,7 @@ pub const Interface = struct {
     /// of a statement that never ran.
     pub fn lastInsertRowID(self: Interface) i64 {
         return switch (self.dialect) {
-            .sqlite => @as(*SQLite, @ptrCast(@alignCast(self.ptr))).lastInsertRowID(),
+            .sqlite => if (comptime build_options.sqlite) @as(*SQLite, @ptrCast(@alignCast(self.ptr))).lastInsertRowID() else unreachable,
             .postgres => @as(*SQL, @ptrCast(@alignCast(self.ptr))).lastInsertRowID(),
             .mock => @as(*MockBackend, @ptrCast(@alignCast(self.ptr))).lastInsertRowID(),
             .duckdb => if (comptime build_options.duckdb) @as(*root.DuckDB, @ptrCast(@alignCast(self.ptr))).lastInsertRowID() else unreachable,
@@ -591,7 +591,7 @@ pub const Interface = struct {
     /// unconfigured handle for the same reason as `lastInsertRowID`.
     pub fn rowsAffected(self: Interface) usize {
         return switch (self.dialect) {
-            .sqlite => @as(*SQLite, @ptrCast(@alignCast(self.ptr))).rowsAffected(),
+            .sqlite => if (comptime build_options.sqlite) @as(*SQLite, @ptrCast(@alignCast(self.ptr))).rowsAffected() else unreachable,
             .postgres => @as(*SQL, @ptrCast(@alignCast(self.ptr))).rowsAffected(),
             .mock => @as(*MockBackend, @ptrCast(@alignCast(self.ptr))).rowsAffected(),
             .duckdb => if (comptime build_options.duckdb) @as(*root.DuckDB, @ptrCast(@alignCast(self.ptr))).rowsAffected() else unreachable,
@@ -606,7 +606,7 @@ pub const Interface = struct {
     /// marked as the owner of the transaction.
     pub fn begin(self: *Interface) !void {
         switch (self.dialect) {
-            .sqlite => try @as(*SQLite, @ptrCast(@alignCast(self.ptr))).begin(),
+            .sqlite => if (comptime build_options.sqlite) try @as(*SQLite, @ptrCast(@alignCast(self.ptr))).begin() else unreachable,
             .postgres => try @as(*SQL, @ptrCast(@alignCast(self.ptr))).begin(),
             .mock => try @as(*MockBackend, @ptrCast(@alignCast(self.ptr))).begin(),
             .duckdb => if (comptime build_options.duckdb) try @as(*root.DuckDB, @ptrCast(@alignCast(self.ptr))).begin() else unreachable,
@@ -621,7 +621,7 @@ pub const Interface = struct {
     /// Commit the transaction this handle opened.
     pub fn commit(self: *Interface) !void {
         switch (self.dialect) {
-            .sqlite => try @as(*SQLite, @ptrCast(@alignCast(self.ptr))).commit(),
+            .sqlite => if (comptime build_options.sqlite) try @as(*SQLite, @ptrCast(@alignCast(self.ptr))).commit() else unreachable,
             .postgres => try @as(*SQL, @ptrCast(@alignCast(self.ptr))).commit(),
             .mock => try @as(*MockBackend, @ptrCast(@alignCast(self.ptr))).commit(),
             .duckdb => if (comptime build_options.duckdb) try @as(*root.DuckDB, @ptrCast(@alignCast(self.ptr))).commit() else unreachable,
@@ -652,7 +652,7 @@ pub const Interface = struct {
 
     fn rollbackBackend(self: *Interface) void {
         switch (self.dialect) {
-            .sqlite => @as(*SQLite, @ptrCast(@alignCast(self.ptr))).rollback(),
+            .sqlite => if (comptime build_options.sqlite) @as(*SQLite, @ptrCast(@alignCast(self.ptr))).rollback() else unreachable,
             .postgres => @as(*SQL, @ptrCast(@alignCast(self.ptr))).rollback(),
             .mock => @as(*MockBackend, @ptrCast(@alignCast(self.ptr))).rollback(),
             .duckdb => if (comptime build_options.duckdb) @as(*root.DuckDB, @ptrCast(@alignCast(self.ptr))).rollback() else unreachable,
