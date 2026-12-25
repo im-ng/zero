@@ -2,7 +2,7 @@
 # Bump the Zig version when needed, then publish the image.
 # docker build -f Dockerfiles/alpine.Dockerfile -t docker.io/imng/zero-kcov:0.3.7 .
 # docker push imng/zero-kcov:0.3.7
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS builder
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS builder
 
 LABEL maintainer="im-ng"
 LABEL description="Multi-version Zig CI container with kcov coverage support"
@@ -48,7 +48,7 @@ RUN wget -q https://install.duckdb.org/v1.5.5/libduckdb-linux-amd64.zip \
     && unzip libduckdb-linux-amd64.zip -d /opt/libduckdb \
     && cd / && rm -rf libduckdb-linux-amd64.zip
 
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 LABEL maintainer="im-ng"
 LABEL description="Multi-version Zig CI container with kcov coverage support"
 LABEL version="0.3.7"
