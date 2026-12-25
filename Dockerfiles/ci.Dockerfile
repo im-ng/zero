@@ -3,7 +3,7 @@
 #   podman build -f Dockerfiles/ci.Dockerfile -t <reg>/zero-ci:0.17.0 .
 #   podman push <reg>/zero-ci:0.17.0
 # Tag history: gitea.pi/ng/zero-debian-ci:0.1 (0.16.0); gitea.pi/ng/zero-debian-ci:0.2 (0.17.0)
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 
 RUN apk add --no-cache \
     bash curl wget git jq ca-certificates tzdata \
