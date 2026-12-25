@@ -22,12 +22,12 @@ pub fn main(init: std.process.Init) !void {
 
     const app = try App.new(allocator, init.io, init.environ_map);
 
-    // propogate error up
+    // Propagate startup errors.
     app.onStartup(initDb);
 
     try app.get("/", index);
 
-    // One line wires up list / get / create / update / delete for `User`.
+    // Register list, get, create, update and delete routes for `User`.
     try app.addRestHandlers(User, .{ .resource = "users" });
 
     try app.run();

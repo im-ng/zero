@@ -3,26 +3,26 @@ const root = @import("../../zero.zig");
 const service = root.circuit_breaker;
 const utils = root.utils;
 
-/// Search backends. Resolved at runtime from config so the same type-erased
+/// Search backends. Runtime config resolves the backend so one type-erased
 /// `Search` handle works for any configured backend. Add new backends
 /// (Elasticsearch, Meilisearch, …) here and a case in the `switch`.
 pub const Backend = enum {
     solr,
-    /// Self-hosted REST search engine; see `meili.zig` / `meiliClient.zig`.
+    /// Self-hosted REST search engine. See `meili.zig` and `meiliClient.zig`.
     meilisearch,
-    /// Test-only backend backed by `MockBackend`. Lets the `Search` dispatch be
-    /// exercised without a running Solr.
+    /// Test-only backend backed by `MockBackend`. It exercises `Search`
+    /// dispatch without a running Solr.
     mock,
 };
 
 /// Connection options for a `Search` backend.
 pub const Options = struct {
     url: []const u8,
-    /// Default collection / core used when a call omits `collection`.
+    /// Default collection or core used when a call omits `collection`.
     default_collection: []const u8,
-    /// Optional `?auth_user=...&auth_pass=...` style — left as a raw header here.
+    /// Optional `?auth_user=...&auth_pass=...` style value. It stays a raw header here.
     basic_auth: ?[]const u8 = null,
-    /// Optional Meilisearch API key; sent as `Authorization: Bearer <key>`.
+    /// Optional Meilisearch API key. Sent as `Authorization: Bearer <key>`.
     api_key: ?[]const u8 = null,
 };
 
@@ -96,9 +96,9 @@ pub const Search = struct {
         return handle;
     }
 
-    /// Free the type-erased handle and the backend implementation it wraps. The
-    /// backend owns any connections / duplicated config strings it allocated, so
-    /// each branch tears down the impl before the handle struct is destroyed.
+    /// Frees the type-erased handle and the wrapped backend. The backend owns
+    /// its connections and duplicated config strings, so each branch destroys
+    /// the impl before it destroys the handle struct.
     pub fn deinit(self: *Search, allocator: std.mem.Allocator) void {
         switch (self.backend) {
             .solr => {
@@ -117,7 +117,7 @@ pub const Search = struct {
         allocator.destroy(self);
     }
 
-    /// Index (upsert) a JSON document into `collection`.
+    /// Indexes (upserts) a JSON document into `collection`.
     pub fn index(self: *Search, ctx: *root.Context, collection: []const u8, doc_json: []const u8) !void {
         if (self.breaker) |*b| b.before() catch return error.CircuitOpen;
         const start = utils.nowMonotonic();
@@ -139,8 +139,8 @@ pub const Search = struct {
         return r;
     }
 
-    /// Run a query against `collection` and return the JSON response body, owned
-    /// by `ctx.allocator`. Caller frees.
+    /// Runs a query against `collection` and returns the JSON response body,
+    /// owned by `ctx.allocator`. The caller frees it.
     pub fn query(self: *Search, ctx: *root.Context, collection: []const u8, q: []const u8) ![]const u8 {
         if (self.breaker) |*b| b.before() catch return error.CircuitOpen;
         const start = utils.nowMonotonic();
@@ -162,8 +162,8 @@ pub const Search = struct {
         return r;
     }
 
-    /// Fetch a document by id from `collection`. Returns JSON body, owned by
-    /// `ctx.allocator` (or `null` on 404). Caller frees.
+    /// Fetches a document by id from `collection`. Returns the JSON body, owned
+    /// by `ctx.allocator`, or `null` on 404. The caller frees it.
     pub fn get(self: *Search, ctx: *root.Context, collection: []const u8, id: []const u8) !?[]const u8 {
         if (self.breaker) |*b| b.before() catch return error.CircuitOpen;
         const start = utils.nowMonotonic();
@@ -185,7 +185,7 @@ pub const Search = struct {
         return r;
     }
 
-    /// Delete a document by id from `collection`.
+    /// Deletes a document by id from `collection`.
     pub fn delete(self: *Search, ctx: *root.Context, collection: []const u8, id: []const u8) !void {
         if (self.breaker) |*b| b.before() catch return error.CircuitOpen;
         const start = utils.nowMonotonic();
@@ -207,11 +207,11 @@ pub const Search = struct {
         return r;
     }
 
-    /// Return the last upstream failure recorded by the backend, if any. Call
-    /// Right after catching a `Solr*Failed` error, report the last failure
-    /// class to the health probe. `lastError()` returns a *copy* of the
-    /// status/`ErrorKind` (no shared heap buffer), so it is thread-safe to call
-    /// from the probe while requests run concurrently.
+    /// Returns the last upstream failure recorded by the backend, if any. Call
+    /// it right after catching a `Solr*Failed` error to report the failure class
+    /// to the health probe. `lastError()` returns a copy of the status and
+    /// `ErrorKind` (no shared heap buffer), so the probe can call it safely
+    /// while requests run concurrently.
     pub fn lastError(self: *Search) ?root.Error.DataSourceError {
         return switch (self.backend) {
             .solr => @as(*root.Solr, @ptrCast(@alignCast(self.ptr))).lastError(),
@@ -221,14 +221,14 @@ pub const Search = struct {
     }
 };
 
-/// Native-free backend used by tests to verify `Search` dispatch without a
-/// running Solr.
+/// Native-free backend for tests to verify `Search` dispatch without a running
+/// Solr.
 pub const MockBackend = struct {
     indexes: u32 = 0,
     queries: u32 = 0,
     last_doc: []const u8,
-    /// When set, every operation returns `error.MockFailed` so the interface's
-    /// breaker-recording and metric-emitting failure arms are exercised too.
+    /// When set, every operation returns `error.MockFailed` so tests exercise
+    /// the interface's breaker-recording and metric-emitting failure arms.
     fail_all: bool = false,
 
     pub fn index(self: *MockBackend, _: *root.Context, _: []const u8, doc_json: []const u8) !void {
@@ -252,8 +252,6 @@ pub const MockBackend = struct {
         if (self.fail_all) return error.MockFailed;
     }
 };
-
-// ===================== Tests =====================
 
 test "Search dispatches through the type-erased handle" {
     var mock: MockBackend = .{ .last_doc = "" };
@@ -283,16 +281,16 @@ test "Search mock backend failure arms record breaker failure and emit metrics" 
     defer alloc.destroy(mz);
 
     var mock: MockBackend = .{ .last_doc = "", .fail_all = true };
-    // threshold 5 keeps the breaker closed through the four failures below
-    // (recordFailure opens only when failures >= threshold), so every call
-    // really reaches the backend's failure arm instead of being short-circuited.
+    // Use threshold 5 so the breaker stays closed through the four failures
+    // below. `recordFailure` opens the breaker only when failures reach the
+    // threshold, so each call reaches the backend failure arm.
     var s = Search.init(&mock, .mock, service.CircuitBreaker.init(.{ .failure_threshold = 5 }), mz);
     var ctx_storage: root.Context = undefined;
     ctx_storage.allocator = alloc;
 
     // Each operation hits the failure arm: the breaker records a failure and
-    // `dsError` emits the datasource error counter (with status unknown, since
-    // the mock's `lastError` is null).
+    // `dsError` emits the datasource error counter. The status is unknown
+    // because the mock's `lastError` returns null.
     try std.testing.expectError(error.MockFailed, s.index(&ctx_storage, "products", "{}"));
     try std.testing.expectError(error.MockFailed, s.query(&ctx_storage, "products", "x"));
     try std.testing.expectError(error.MockFailed, s.get(&ctx_storage, "products", "1"));
@@ -300,7 +298,7 @@ test "Search mock backend failure arms record breaker failure and emit metrics" 
     try std.testing.expectEqual(@as(u32, 4), s.breaker.?.failures);
 
     // One success after two recorded failures keeps the breaker closed and
-    // covers the success recording + latency-emission arm.
+    // covers the success-recording and latency-emission arm.
     mock.fail_all = false;
     try s.index(&ctx_storage, "products", "{\"id\":\"1\"}");
     try std.testing.expectEqual(@as(u32, 1), mock.indexes);

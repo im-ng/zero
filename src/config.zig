@@ -7,16 +7,14 @@ const utils = root.utils;
 const config = @This();
 const Self = @This();
 
-/// Process environment, set once at startup via `setEnviron` (from
-/// `std.process.Init.environ`). Under `zig build test`, `std.testing.environ`
-/// is used instead.
 const defaultPath = "./configs";
 const defaultFile = "./configs/.env";
-// const defaultFile = "/media/ng/home/zig-self-learning/zero/examples/zero-sqlite/configs/.env";
 
+/// Process environment set once at startup from `std.process.Init.environ`.
+/// Under `zig build test`, tests use `std.testing.environ` instead.
 environments: *std.process.Environ.Map,
-/// Secrets injected by the Vault loader at startup, held in an owned map backed
-/// by a NON-tracking allocator.
+/// Secrets that the Vault loader injects at startup. This is an owned map
+/// backed by a non-tracking allocator.
 vault_overrides: ?std.process.Environ.Map = null,
 allocator: std.mem.Allocator,
 log: *root.logger,
@@ -39,8 +37,9 @@ pub fn create(self: Self) !*config {
     return c;
 }
 
-/// Frees the `config` struct. The wrapped `environments` map is the process-global
-/// `std.process.environ` and is not owned here, so only the struct itself is freed.
+/// Free `loadMessage`, Vault overrides, and the `config` struct. The wrapped
+/// `environments` map is the process-global `std.process.environ`, so this code
+/// does not free it.
 pub fn deinit(self: *Self) void {
     if (self.vault_overrides) |*vo| {
         vo.deinit();
@@ -60,8 +59,8 @@ pub fn callOutConfigLoads(self: *Self) !void {
 
 const LoadOptions = struct { override: bool = false };
 
-/// Parse one .env line into `env_map`. `Environ.Map.put` copies both slices, so
-/// the temporary value buffer can be freed at the end of this call.
+/// Parse one `.env` line into `env_map`. `Environ.Map.put` copies both slices,
+/// so this function can free the temporary value buffer before it returns.
 fn parseEnvLine(
     allocator: std.mem.Allocator,
     env_map: *std.process.Environ.Map,
@@ -156,9 +155,9 @@ fn loadEnvFromText(
     }
 }
 
-/// Load a .env file. A missing path returns error.FileNotFound, which the
-/// default load propagates and the override load turns into a status message.
-/// The 1 MiB cap keeps a bad file from consuming unbounded memory.
+/// Load a `.env` file. A missing path returns `error.FileNotFound`. The default
+/// load propagates this error, and the override load converts it to a status
+/// message. The 1 MiB limit prevents a bad file from consuming unbounded memory.
 fn loadEnvFile(
     allocator: std.mem.Allocator,
     io: std.Io,
@@ -202,9 +201,9 @@ fn loadEnvironmentOverrides(self: *Self) !void {
             return;
         },
     };
-    // Success path: loadFrom returned without error, so the catch above never
-    // assigned loadMessage. Leave it as a valid (heap) slice — it is logged by
-    // callOutConfigLoads and freed in deinit, so an undefined value there is UB.
+    // The load succeeded, so the catch above never assigned `loadMessage`. Set it
+    // to a valid heap slice. `callOutConfigLoads` logs it and `deinit` frees it, so
+    // an undefined value here would be undefined behavior.
     self.loadMessage = try std.fmt.allocPrint(self.allocator, "config loaded from: {s}", .{finalEnvFile});
 }
 
@@ -212,8 +211,8 @@ pub fn get(self: *Self, key: []const u8) []const u8 {
     return self.getOrDefault(key, "");
 }
 
-/// Fails (error.MissingRequiredConfig) if any of `keys` is unset or empty.
-/// Call during bootstrap to fail fast on misconfiguration.
+/// Fail with `error.MissingRequiredConfig` if any key in `keys` is unset or
+/// empty. Call this during bootstrap to fail fast on misconfiguration.
 pub fn enforceRequired(self: *Self, keys: []const []const u8) !void {
     for (keys) |k| {
         if (self.get(k).len == 0) {
@@ -255,12 +254,12 @@ pub fn getIntByType(self: *Self, key: []const u8, comptime T: type) !T {
     return integer;
 }
 
-/// Return a new env map containing only the entries whose key starts with
-/// `prefix`. Values are resolved through this config (i.e. after `.env` load
-/// and environment overrides), so callers see the same values container/context
-/// do. Used by subsystems (e.g. OTel) that need an `EnvMap` but should not be
-/// handed the whole process environment. The returned map is allocated with
-/// `allocator`; the caller owns it.
+/// Return a new environment map with only entries whose key starts with
+/// `prefix`. Values come from this config after `.env` load and environment
+/// overrides, so callers see the same values as the container and context.
+/// Subsystems such as OTel use this when they need an `EnvMap` but must not
+/// receive the whole process environment. The map uses `allocator`, and the
+/// caller owns it.
 pub fn getEnvironSubset(self: *Self, allocator: std.mem.Allocator, prefix: []const u8) !std.process.Environ.Map {
     var out = std.process.Environ.Map.init(allocator);
     var it = self.environments.iterator();
@@ -269,8 +268,8 @@ pub fn getEnvironSubset(self: *Self, allocator: std.mem.Allocator, prefix: []con
             try out.put(kv.key_ptr.*, kv.value_ptr.*);
         }
     }
-    // Include Vault-injected secrets so callers see the same values the rest of
-    // the app does.
+    // Include Vault-injected secrets so callers see the same values as the rest
+    // of the app.
     if (self.vault_overrides) |vo| {
         var vit = vo.iterator();
         while (vit.next()) |kv| {
@@ -287,7 +286,7 @@ pub fn getOrDefault(self: *Self, key: []const u8, default: []const u8) []const u
         return std.testing.environ.getPosix(key) orelse default;
     }
 
-    // Vault-injected secrets override file/env values.
+    // Vault-injected secrets take priority over file and environment values.
     if (self.vault_overrides) |vo| {
         if (vo.get(key)) |v| return v;
     }
@@ -297,8 +296,6 @@ pub fn getOrDefault(self: *Self, key: []const u8, default: []const u8) []const u
     }
     return value.?;
 }
-
-// ===================== Tests =====================
 
 test "getAsBool returns false for unset env var" {
     const allocator = std.testing.allocator;

@@ -15,10 +15,10 @@ pub fn main(init: std.process.Init) !void {
 
     const app = try App.new(allocator, init.io, init.environ_map);
 
-    // Supabase is config-driven — no code difference vs a plain Postgres app,
-    // because the Supabase SQL backend *is* Postgres with forced SSL, and the
-    // Storage file store is the S3-compatible backend reusing SUPABASE_STORAGE_*
-    // keys. Set these before startup (see configs/.env.example):
+    // Supabase is config-driven: no code differs from a plain Postgres app.
+    // The Supabase SQL backend is Postgres with forced SSL. The Storage file
+    // store is the S3-compatible backend and reuses SUPABASE_STORAGE_* keys.
+    // Set these before startup (see configs/.env.example):
     //   SQL:
     //     DB_DIALECT=supabase
     //     SUPABASE_DB_HOST=aws-0-us-east-1.pooler.supabase.com
@@ -46,7 +46,7 @@ pub fn main(init: std.process.Init) !void {
 }
 
 fn prepareDatasources(ctx: *Context) !void {
-    // Table lives in the Supabase project's `public` schema.
+    // The table lives in the Supabase project's `public` schema.
     _ = try ctx.SQL.exec(ctx, "CREATE TABLE IF NOT EXISTS messages (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, body TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now())", .{});
 }
 
@@ -76,7 +76,7 @@ fn postMessage(ctx: *Context) !void {
 }
 
 fn listMessages(ctx: *Context) !void {
-    // queryRows allocates the row slice (and owned string fields) on ctx.allocator.
+    // queryRows allocates the row slice and owned string fields on ctx.allocator.
     const rows = try ctx.SQL.queryRows(ctx, Message, "SELECT id, body FROM messages ORDER BY id DESC LIMIT 50", .{});
     defer ctx.allocator.free(rows);
     for (rows) |row| {

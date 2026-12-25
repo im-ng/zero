@@ -8,7 +8,7 @@ image:
 service:
   port: 8080
 
-# Liveness/readiness/startup all probe the framework's health endpoint.
+# The liveness, readiness, and startup probes use the framework health endpoint.
 resources:
   requests:
     cpu: 100m
@@ -17,6 +17,6 @@ resources:
     cpu: "1"
     memory: 512Mi
 
-# PodDisruptionBudget: keep at least this many zero pods serving during drains.
+# PodDisruptionBudget: keep at least this many zero pods available during drains.
 pdb:
   minAvailable: 1

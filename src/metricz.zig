@@ -24,11 +24,11 @@ pub const AppHttpResponseHitLabel = struct { method: []const u8, path: []const u
 
 pub const AppSQLStatsLabel = struct { hostname: []const u8, database: []const u8, query: []const u8, operation: []const u8 };
 
-/// Unified label for every datasource backend (SQL-family, Cassandra, ClickHouse,
-/// Solr, InfluxDB, Couchbase). `backend` is the dialect/backend name; `name` is
-/// reserved for named-datasource support (empty today); `operation` is the
-/// interface method (queryRow/write/index/...); `status` is the HTTP status for
-/// HTTP-based backends, 0 for SQL/NoSQL where no status exists.
+/// Unified label for every datasource backend (SQL family, Cassandra,
+/// ClickHouse, Solr, InfluxDB, Couchbase). `backend` is the dialect or backend
+/// name; `name` is reserved for named datasources (empty today); `operation` is
+/// the interface method (queryRow, write, index, ...); `status` is the HTTP
+/// status for HTTP-based backends and 0 for SQL/NoSQL.
 pub const DatasourceLabel = struct { backend: []const u8, name: []const u8, operation: []const u8, status: u16 };
 
 const datasourceBuckets = &.{
@@ -37,36 +37,33 @@ const datasourceBuckets = &.{
     10,    30,
 };
 
-// external service response metric labels
 pub const ServiceResponseLabel = struct { method: []const u8, path: []const u8, status: u16 };
 
-// pubsub metrics labels
 pub const PubSubPublisherTotalLabel = struct { topic: []const u8 };
 pub const PubSubPublisherSuccessLabel = struct { topic: []const u8 };
 
 pub const PubSubSubscriberTotalLabel = struct { topic: []const u8, consumer: []const u8 };
 pub const PubSubSubscriberSuccessLabel = struct { topic: []const u8, consumer: []const u8 };
 
-// failure metrics labels
 pub const CircuitOpenLabel = struct { name: []const u8 };
 pub const PubSubDLQLabel = PubSubSubscriberTotalLabel;
 
-// GraphQL operation metrics labels. `kind` is "query" | "mutation";
-// `status` is "ok" | "error" (synthesized from the response status and the
-// presence of resolver errors, since GraphQL returns 200 even on partial failure).
+// GraphQL operation metrics labels. `kind` is "query" | "mutation"; `status`
+// is "ok" | "error". The status comes from the response status and whether
+// resolver errors exist, because GraphQL returns 200 even on partial failure.
 pub const GraphQLOperationLabel = struct { operation: []const u8, kind: []const u8, status: []const u8 };
 
 // Type-erased handle for an app-registered custom metric. The metrics library
-// has no global registry, so custom metrics are kept in a dynamic list and
-// written alongside the built-ins. `ptr` points at the heap-allocated metric
-// `Impl`; `write` casts it back and serializes it, `deinit` frees it.
+// has no global registry, so custom metrics live in a dynamic list and write
+// alongside the built-ins. `ptr` points at the heap-allocated metric `Impl`;
+// `write` casts it back and serializes it; `deinit` frees it.
 pub const CustomMetric = struct {
     ptr: *anyopaque,
     write: *const fn (*anyopaque, *std.Io.Writer) anyerror!void,
     deinit: *const fn (*anyopaque) void,
 };
 
-// Returns a writer shim for a concrete metric `Impl` type.
+// Return a writer shim for a concrete metric `Impl` type.
 fn writeCustom(comptime ImplT: type) *const fn (*anyopaque, *std.Io.Writer) anyerror!void {
     return struct {
         fn f(ptr: *anyopaque, w: *std.Io.Writer) !void {
@@ -76,9 +73,9 @@ fn writeCustom(comptime ImplT: type) *const fn (*anyopaque, *std.Io.Writer) anye
     }.f;
 }
 
-// Returns a destructor shim for a concrete metric `Impl` type. It calls the
-// metric's own `.deinit()` (which frees its label strings / hashmaps) and then
-// releases the `allocator.create(ImplT)` backing pointer.
+// Return a destructor shim for a concrete metric `Impl` type. It calls the
+// metric's `.deinit()` to free label strings and hashmaps, then frees the
+// `allocator.create(ImplT)` pointer.
 fn deinitCustom(comptime ImplT: type) *const fn (*anyopaque) void {
     return struct {
         fn f(ptr: *anyopaque) void {
@@ -218,7 +215,6 @@ PubSubSubscriberSuccess: metric_cap.CapCounter(metrics.CounterVec(
     PubSubSubscriberSuccessLabel,
 ).Impl),
 
-// failure metrics
 CircuitOpenTotal: metrics.CounterVec(
     u64,
     CircuitOpenLabel,
@@ -303,9 +299,9 @@ pub fn dlq(self: *Self, labels: PubSubDLQLabel) !void {
     return self.PubSubDLQTotal.incr(labels);
 }
 
-/// Registers a custom counter with label struct `L` and returns the handle so
-/// the caller can `incr(label)` / `incrBy(label, n)` from request handlers.
-/// Appears on `/metrics` automatically.
+/// Register a custom counter with label struct `L`. Return the handle so request
+/// handlers can call `incr(label)` or `incrBy(label, n)`. It appears on
+/// `/metrics` automatically.
 pub fn Counter(self: *Self, comptime L: type, allocator: Allocator, comptime name: []const u8, comptime help: ?[]const u8) !*metrics.CounterVec(u64, L).Impl {
     const T = metrics.CounterVec(u64, L).Impl;
     const impl = try allocator.create(T);
@@ -315,7 +311,7 @@ pub fn Counter(self: *Self, comptime L: type, allocator: Allocator, comptime nam
     return impl;
 }
 
-/// Registers a custom gauge. Caller uses `set(label, value)` / `incr` / `dec`.
+/// Register a custom gauge. Callers use `set(label, value)`, `incr` and `dec`.
 pub fn Gauge(self: *Self, comptime L: type, allocator: Allocator, comptime name: []const u8, comptime help: ?[]const u8) !*metrics.GaugeVec(u64, L).Impl {
     const T = metrics.GaugeVec(u64, L).Impl;
     const impl = try allocator.create(T);
@@ -325,8 +321,8 @@ pub fn Gauge(self: *Self, comptime L: type, allocator: Allocator, comptime name:
     return impl;
 }
 
-/// Registers a custom histogram with the given bucket boundaries (seconds).
-/// Caller uses `observe(label, value)`.
+/// Register a custom histogram with bucket boundaries in seconds. Callers use
+/// `observe(label, value)`.
 pub fn Histogram(self: *Self, comptime L: type, allocator: Allocator, comptime name: []const u8, comptime buckets: []const f64, comptime help: ?[]const u8) !*metrics.HistogramVec(f64, L, buckets).Impl {
     const T = metrics.HistogramVec(f64, L, buckets).Impl;
     const impl = try allocator.create(T);
@@ -342,11 +338,10 @@ fn addCustom(self: *Self, ptr: *anyopaque, write_fn: *const fn (*anyopaque, *std
     try self.custom.append(.{ .ptr = ptr, .write = write_fn, .deinit = deinit_fn });
 }
 
-/// Resolve the effective per-metric cardinality cap. An unset config
-/// (`null`) uses the safe default; an explicit `0` disables the cap; any
-/// positive value is used as-is. Keeping this tri-state explicit prevents the
-/// old bug where "unset" and "0" both became `null` and then fell back to the
-/// default, so there was no way to turn the cap off.
+/// Resolve the effective per-metric cardinality cap. `null` uses the safe
+/// default, `0` disables the cap, and a positive value is used as-is. Keep this
+/// tri-state explicit: if unset and `0` both became `null`, the cap could not
+/// be turned off.
 pub fn resolveCap(cap_override: ?usize) ?usize {
     return if (cap_override) |v| (if (v == 0) null else v) else constants.DEFAULT_METRICS_CARDINALITY_LIMIT;
 }
@@ -354,20 +349,19 @@ pub fn resolveCap(cap_override: ?usize) ?usize {
 pub fn initialize(allocator: Allocator, comptime _: metrics.RegistryOpts, cap_override: ?usize) !*metricz {
     metrics.setIo(utils.io);
 
-    // Cap on distinct label sets per metric so a runaway cardinality can't OOM the
-    // process. The caller (container.loadMetricz) resolves this from config (which
-    // honors `configs/.env`): `0` disables the cap, a positive value sets it, and
-    // an absent value defaults to a safe ceiling. Dropped series surface as the
-    // `otel_metric_overflow` series emitted by `writeRaw`.
+    // Cap distinct label sets per metric so runaway cardinality cannot exhaust
+    // memory. The caller (container.loadMetricz) resolves this from config:
+    // `0` disables the cap, a positive value sets it, and an absent value uses
+    // the safe ceiling. Dropped series appear in the `otel_metric_overflow`
+    // series that `writeRaw` emits.
     const cap: ?usize = resolveCap(cap_override);
 
     const m = try allocator.create(metricz);
     errdefer allocator.destroy(m);
 
-    // `allocator.create` returns uninitialized memory; the struct's default
-    // field initializers are NOT applied, so `mut` must be initialized here.
-    // Without this, `writeRaw`'s `self.mut.lockUncancelable` futex-waits
-    // forever on garbage state (manifesting as a hung `/metrics`).
+    // `allocator.create` returns uninitialized memory and does not apply struct
+    // default initializers, so `mut` must be initialized here. Without this,
+    // `writeRaw` locks on garbage state forever and `/metrics` hangs.
     m.mut = .init;
 
     m.Info = try metrics.CounterVec(u32, AppInfoLabel).Impl
@@ -570,12 +564,11 @@ pub fn initialize(allocator: Allocator, comptime _: metrics.RegistryOpts, cap_ov
     return m;
 }
 
-/// Frees every built-in metric vec (which in turn release their duped label
-/// strings, attribute buffers, and value hashmaps), the custom metric list, and
-/// the `metricz` struct itself. Safe to call only after the metrics server
-/// thread has been stopped and joined (see `App.run` teardown order), so no
-/// concurrent `writeRaw` can touch `self` and the mutex must stay locked-free
-/// here — locking it would force an `unlock` on freed memory after `destroy`.
+/// Free every built-in metric vec (label strings, attribute buffers, value
+/// hashmaps), the custom metric list, and the `metricz` struct. Call only after
+/// the metrics server thread has stopped and joined (see `App.run` teardown),
+/// so no concurrent `writeRaw` can touch `self`. Do not lock the mutex here:
+/// `destroy` would leave an unlock on freed memory.
 pub fn deinit(self: *Self, allocator: Allocator) void {
     self.Info.deinit();
     self.Threads.deinit();
@@ -608,8 +601,8 @@ pub fn write(self: *Self, ctx: *Context) !void {
     return self.writeRaw(ctx.allocator, ctx.response.writer());
 }
 
-/// Writes the full metric set (app + pg + pubsub) to an arbitrary writer.
-/// Used by the standalone metrics server, which has no `Context`.
+/// Write the full metric set (app, pg, pubsub) to any writer. Used by the
+/// standalone metrics server, which has no `Context`.
 pub fn writeRaw(self: *Self, allocator: Allocator, writer: *std.Io.Writer) !void {
     try self.Info.write(writer);
     if (builtin.os.tag == .linux) {
@@ -633,7 +626,6 @@ pub fn writeRaw(self: *Self, allocator: Allocator, writer: *std.Io.Writer) !void
     try self.SQLBucket.write(writer);
     try self.DatasourceResponse.write(writer);
     try self.DatasourceErrorTotal.write(writer);
-    //rewrite pg metrics labelling to match with default
     try pgz.writeMetrics(writer);
 
     try self.PubSubPublisherTotal.write(writer);
@@ -647,8 +639,8 @@ pub fn writeRaw(self: *Self, allocator: Allocator, writer: *std.Io.Writer) !void
     try self.GraphQLOperationTotal.write(writer);
     try self.GraphQLOperationLatency.write(writer);
 
-    // Expose the cardinality-overflow counter as a single series so operators
-    // can see when the cap is silently folding series away.
+    // Expose the cardinality-overflow counter as one series so operators can
+    // see when the cap folds series away.
     const overflow = metric_cap.overflowCount();
     if (overflow > 0) {
         try writer.writeAll("# TYPE otel_metric_overflow counter\n");
@@ -681,9 +673,10 @@ test "metricz: cardinality cap drops new series and counts overflow" {
     // First two distinct label sets fit under the cap.
     try w.incrBy(Label{ .id = 1 }, 1);
     try w.incrBy(Label{ .id = 2 }, 1);
-    // Third distinct label set exceeds the cap: dropped, counted as overflow.
+    // The third distinct label set exceeds the cap. It is dropped and counted
+    // as overflow.
     try w.incrBy(Label{ .id = 3 }, 1);
-    // Re-observing an existing label set still increments (not subject to cap).
+    // An existing label set still increments; the cap does not apply.
     try w.incrBy(Label{ .id = 1 }, 1);
 
     try std.testing.expectEqual(@as(usize, 2), w.vec.values.count());
@@ -696,7 +689,7 @@ test "metricz: cardinality cap resolution keeps unset and 0 distinct" {
         @as(?usize, constants.DEFAULT_METRICS_CARDINALITY_LIMIT),
         resolveCap(null),
     );
-    // An explicit 0 disables the cap; it must not fall back to the default.
+    // An explicit 0 disables the cap. It must not fall back to the default.
     try std.testing.expectEqual(@as(?usize, null), resolveCap(0));
     // A positive value is used as-is.
     try std.testing.expectEqual(@as(?usize, 128), resolveCap(128));

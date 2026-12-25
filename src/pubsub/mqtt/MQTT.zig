@@ -32,8 +32,8 @@ isPubSubSet: bool = false,
 // Connection config retained so the consumer can reconnect after a drop.
 config: *const mqConfig = undefined,
 mqtt_initialized: bool = false,
-// Set when `startSubscription` actually spawns the consumer thread, so `destroy`
-// only joins a thread that exists
+// Set when `startSubscription` spawns the consumer thread, so `destroy`
+// joins a thread only if it exists.
 started: bool = false,
 
 pub fn create(container: *root.container, config: *const mqConfig) !*MQTT {
@@ -51,8 +51,8 @@ pub fn create(container: *root.container, config: *const mqConfig) !*MQTT {
     return c;
 }
 
-/// (Re)establish the MQTT connection: tear down any prior client, init a fresh
-/// one, connect, and process the connack. Safe to call repeatedly on reconnect.
+/// Establish or re-establish the MQTT connection: tear down any prior client,
+/// init a fresh one, connect, and process the connack. Safe to call on reconnect.
 fn connect(self: *Self) !void {
     if (self.mqtt_initialized) {
         self.mqtt.deinit();
@@ -106,10 +106,10 @@ fn connect(self: *Self) !void {
 }
 
 pub fn destroy(self: *Self) void {
-    // Stop the consumer loop first, then join it, then free the client it was
-    // using. The old order freed `mqtt` while the thread was still reading it
-    // (use-after-free). `started` guards the join so a client that never spawned
-    // a thread doesn't join an undefined handle
+    // Stop the consumer loop, join it, then free the client it used. The old
+    // order freed `mqtt` while the thread still read it (use-after-free).
+    // `started` guards the join so a client with no thread does not join an
+    // undefined handle.
     self.signal.store(false, .release);
     if (self.started) {
         self.thread.join();
@@ -119,7 +119,7 @@ pub fn destroy(self: *Self) void {
 }
 
 pub fn Publish(self: *Self, topic: []const u8, payload: []const u8) !?u16 {
-    // Serialize concurrent publishes from HTTP handlers / cron.
+    // Serialize concurrent publishes from HTTP handlers and cron.
     self.mu.lockUncancelable(self.container.io);
     defer self.mu.unlock(self.container.io);
     return try self.mqtt.publish(.{}, .{
@@ -147,7 +147,7 @@ fn destroyChildAllocator(self: *Self, ca: *arena) void {
 
 pub fn readPackets(self: *Self, subscriber: mqSubscriber) !void {
     while (self.signal.load(.monotonic)) {
-        // (Re)connect if the previous session dropped.
+        // Reconnect if the previous session dropped.
         if (!self.mqtt_initialized) {
             self.connect() catch |err| {
                 self.container.log.Any(self.container.allocator, err);
@@ -156,7 +156,6 @@ pub fn readPackets(self: *Self, subscriber: mqSubscriber) !void {
             };
         }
 
-        // (Re)subscribe this topic and consume its messages.
         const packet_identifier = try self.mqtt.subscribe(
             .{},
             .{
@@ -183,7 +182,7 @@ pub fn readPackets(self: *Self, subscriber: mqSubscriber) !void {
 
         self.consume(subscriber) catch |err| {
             self.container.log.Any(self.container.allocator, err);
-            // Mark disconnected so the next iteration reconnects + resubscribes.
+            // Mark disconnected so the next iteration reconnects and resubscribes.
             self.mqtt_initialized = false;
             std.Io.sleep(self.container.io, std.Io.Duration.fromSeconds(2), .awake) catch {};
             continue;
@@ -206,8 +205,8 @@ fn consume(self: *Self, subscriber: mqSubscriber) !void {
                 };
                 defer self.destroyChildAllocator(ca);
 
-                // A valid, non-socket response for the subscriber hook's Context
-                //: `_res` is an undefined `*httpz.Response`.
+                // A valid non-socket response for the subscriber hook Context:
+                // `_res` is an undefined `*httpz.Response`.
                 const res = root.context.makeSyntheticResponse(ca.allocator()) catch |err| {
                     self.container.log.Any(self.container.allocator, err);
                     continue;
@@ -228,11 +227,10 @@ fn consume(self: *Self, subscriber: mqSubscriber) !void {
                     .topic = publish.topic,
                 };
 
-                // transform packet to client.response using std.json.parse.
                 context.message = .{ .mqtt = &message };
 
-                // Retry the handler a few times; on a poison message, dead-letter it
-                // to `<topic>/dlq`.
+                // Retry the handler; on a poison message, dead-letter it to
+                // `<topic>/dlq`.
                 var attempt: u32 = 0;
                 const max_attempts: u32 = constants.DEFAULT_PUBSUB_MAX_ATTEMPTS;
                 const backoff_ms: i64 = constants.DEFAULT_PUBSUB_BACKOFF_MS;
@@ -252,17 +250,15 @@ fn consume(self: *Self, subscriber: mqSubscriber) !void {
                     break;
                 }
             },
-            else => {
-                // Do nothing
-            },
+            else => {},
         }
     }
 }
 
 fn subscriptions(self: *Self) !void {
     // Spawn one thread per subscriber, then join them all afterwards. Joining
-    // *inside* the loop would block on the first subscriber forever and never
-    // start the rest, so only the first topic would ever be serviced.
+    // inside the loop would block on the first subscriber forever and never
+    // start the rest, so only the first topic would get service.
     var threads = try std.ArrayList(std.Thread).initCapacity(self.container.allocator, 0);
     defer {
         for (threads.items) |t| {
@@ -271,8 +267,8 @@ fn subscriptions(self: *Self) !void {
     }
 
     for (self.subscriber.items) |client| {
-        // Subscribe + connect + consume all happen inside readPackets so a dropped
-        // session is transparently reconnected and re-subscribed (see connect()).
+        // Connect, subscribe, and consume happen inside readPackets, so a dropped
+        // session reconnects and resubscribes transparently (see connect()).
         std.Io.sleep(self.container.io, std.Io.Duration.fromMilliseconds(100), .awake) catch {};
         const thread = Thread.spawn(.{}, Self.readPackets, .{ self, client }) catch |err| {
             self.container.log.Any(self.container.allocator, err);

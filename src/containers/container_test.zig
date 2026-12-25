@@ -5,8 +5,8 @@ const utils = @import("../utils.zig");
 const StaticMount = container.StaticMount;
 const staticResolve = container.staticResolve;
 
-// Tests for the container/StaticMount helpers split out of container.zig
-// (1802 lines) so the source file stays free of test code.
+// Tests for the container and StaticMount helpers, kept outside `container.zig`
+// so the source file stays free of test code.
 
 test "staticResolve matches mount with path boundary" {
     const mounts = [_]StaticMount{
@@ -17,20 +17,20 @@ test "staticResolve matches mount with path boundary" {
     try std.testing.expectEqualStrings("/var/www", hit.mount.dir);
     try std.testing.expectEqualStrings("/logo.png", hit.rel);
 
-    // mount root resolves with empty rel
+    // A mount root resolves with an empty relative path.
     const rmt = staticResolve(&mounts, "/public").?;
     try std.testing.expectEqualStrings("/srv", rmt.mount.dir);
     try std.testing.expectEqualStrings("", rmt.rel);
 
-    // prefix must be a path boundary, not a substring
+    // A prefix must match a path boundary, not a substring.
     try std.testing.expect(staticResolve(&mounts, "/assets2/x") == null);
     try std.testing.expect(staticResolve(&mounts, "/nope/x") == null);
 }
 
 test "runHealthCheck reports the real check result" {
-    // a health check must report its real outcome, never a stale success and
-    // never crash on a failing check. Synchronous semantics are preserved for the
-    // disabled-snapshot mode; snapshot mode (`refreshHealthSnapshot`) layers
+    // A health check must report its real outcome. It must not return a stale
+    // success or crash on a failing check. Disabled-snapshot mode keeps
+    // synchronous semantics, and snapshot mode (`refreshHealthSnapshot`) adds
     // off-path probing on top.
     var c: container = .{ .allocator = std.testing.allocator };
 
@@ -53,8 +53,8 @@ test "runHealthCheck reports the real check result" {
     try std.testing.expect(!c.runHealthCheck(&failing));
 }
 
-// health snapshot: publish/serve, refresh via watchdogs,
-// and the freshness gate.
+// Health snapshot: publish and serve, refresh with watchdogs, and check
+// freshness.
 
 fn okCheck(_: *container) anyerror!void {}
 
@@ -62,8 +62,9 @@ fn failingCheck(_: *container) anyerror!void {
     return error.DependencyDown;
 }
 
-/// Frees the snapshot `runAndPublishHealthChecks`/`refreshHealthSnapshot` last
-/// published so the testing allocator reports no leaks, and drops the check list.
+/// Free the snapshot that `runAndPublishHealthChecks` or `refreshHealthSnapshot`
+/// last published, so the testing allocator reports no leaks. Also deinit the
+/// check list.
 fn snapshotTeardown(c: *container) void {
     if (c.health_snapshot) |s| {
         std.testing.allocator.free(s);
@@ -87,7 +88,7 @@ test "runAndPublishHealthChecks seeds a fresh snapshot" {
     try std.testing.expectEqualStrings("billing", snap[1].name);
     try std.testing.expect(!snap[1].up);
 
-    // Fresh right after publish; the gate is off entirely when refresh is 0.
+    // The snapshot is fresh right after publish. The gate is off when refresh is 0.
     try std.testing.expect(c.healthSnapshotFresh(5_000));
     try std.testing.expect(!c.healthSnapshotFresh(0));
 
@@ -100,8 +101,9 @@ test "refreshHealthSnapshot publishes watchdog results and frees finished boxes"
     try c.addHealthCheckEntry("cache", okCheck);
     try c.addHealthCheckEntry("billing", failingCheck);
 
-    // Short deadline: both watchdogs finish instantly, so the snapshot holds the
-    // real outcomes and the slots can be reaped afterward (leak-proof check).
+    // A short deadline lets both watchdogs finish at once, so the snapshot holds
+    // the real outcomes and the slots can be reaped afterward. This checks for
+    // leaks.
     c.refreshHealthSnapshot(500);
     defer snapshotTeardown(&c);
 

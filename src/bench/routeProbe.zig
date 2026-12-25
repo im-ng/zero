@@ -8,20 +8,20 @@ const httpz = zero.httpz;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 
-/// The byte-counting allocator (canonical definition in `allocCount.zig`).
+/// Byte-counting allocator. The canonical definition is in `allocCount.zig`.
 pub const CountingAllocator = @import("allocCount.zig").CountingAllocator;
 
-/// Action type for the routing probe's routes (matches the framework's router).
+/// Action type for probe routes. It matches the framework router.
 const Action = *const fn (*Context) anyerror!void;
 
-/// `Params` is an internal httpz type surfaced only as a field of `Request`.
-/// Derive it the same way `allocProbe` does so we don't depend on a private path.
+/// `Params` is an internal httpz type that appears only as a `Request` field.
+/// Derive it the same way as `allocProbe` to avoid a private path dependency.
 const Params = std.meta.Child(@TypeOf(@as(httpz.Request, undefined).params));
 
 pub const ProbeOpts = struct {
     /// Number of literal static routes registered on the router.
     routes: usize = 100,
-    /// Number of timed `router.route` calls (per-request routing cost).
+    /// Number of timed `router.route` calls for per-request routing cost.
     iterations: usize = 20000,
 };
 
@@ -39,25 +39,23 @@ pub const ProbeReport = struct {
     match_allocs: u64,
 };
 
-/// A trivial route action. It is never invoked by `router.route` (only by the
-/// later dispatch step), so its body is irrelevant to the routing measurement.
+/// Trivial route action. `router.route` never invokes it; only the later
+/// dispatch step does, so its body does not affect the routing measurement.
 fn noop(_: *Context) !void {}
 
 /// Minimal dispatcher matching `httpz.Dispatcher`. The router needs one to build,
-/// but `router.route` (what we measure) never calls it — only the later dispatch
-/// step does. We pass a no-op so the probe stays focused on matching.
+/// but `router.route` never calls it; a no-op keeps the probe focused on matching.
 fn dispatch(_: *zero.handler.Handler, _: Action, _: *httpz.Request, _: *httpz.Response) !void {}
 
-/// Measure the cost of a large set of literal static routes in the real httpz
-/// router the framework uses. Two numbers are reported:
-///  1. Registration cost — bytes/allocs spent building the route tree for
-///     `routes` literal GET routes. This is the one-time, startup-side cost of a
-///     large static-route set, counted via a `CountingAllocator` backing the
-///     router's own allocator.
-///  2. Per-request routing time — average nanoseconds to match one URL against
-///     the route set (`router.route`). Matching is allocation-free for literal
-///     routes (hashmap lookups + writes into a pre-allocated `Params`), which the
-///     probe proves by counting allocations across all match iterations.
+/// Measure a large set of literal static routes in the real httpz router.
+/// Report two costs:
+///  1. Registration cost: bytes and allocations to build the route tree for
+///     `routes` literal GET routes. A `CountingAllocator` backs the router
+///     allocator and counts this one-time startup cost.
+///  2. Per-request routing time: average nanoseconds for `router.route` to match
+///     one URL. Literal matching uses hashmap lookups and writes into a
+///     pre-allocated `Params`, so it does not allocate. The probe counts match
+///     allocations to prove this.
 pub fn run(page: Allocator, io: Io, env: *std.process.Environ.Map, opts: ProbeOpts) !ProbeReport {
     const app = try App.new(page, io, env);
     app.log.logLevel = 99;
@@ -65,14 +63,13 @@ pub fn run(page: Allocator, io: Io, env: *std.process.Environ.Map, opts: ProbeOp
 
     var handler: zero.handler.Handler = .{ .container = app.container, .max_concurrent = 0 };
 
-    // Scratch arena for the path strings we hand to the router; the router dupes
-    // them into its own (counted) allocator, so this arena is not part of the
-    // measured registration cost.
+    // Scratch arena for path strings passed to the router. The router dupes them
+    // into its counted allocator, so this arena is not part of registration cost.
     var scratch = std.heap.ArenaAllocator.init(page);
     const scratch_alloc = scratch.allocator();
 
-    // Counting allocator backing the router: every Part node and string key the
-    // registration allocates is attributed here.
+    // Counting allocator backing the router: it attributes every Part node and
+    // string key allocated during registration.
     var ca = CountingAllocator.init(page);
     const reg_alloc = ca.allocator();
 
@@ -88,13 +85,12 @@ pub fn run(page: Allocator, io: Io, env: *std.process.Environ.Map, opts: ProbeOp
         router.get(path, noop, .{});
     }
 
-    // Warm up the router's internal state (no timing) so the measured window is
-    // steady state.
+    // Warm up router state without timing so the measured window is steady state.
     var warm = try Params.init(scratch_alloc, 8);
     _ = router.route(.GET, "", "/r0", &warm);
 
-    // Time the match loop. `router.route` returns the dispatchable action for a
-    // path; we match a mid-set route to exercise a realistic lookup depth.
+    // Time the match loop. `router.route` returns the action for a path; match a
+    // mid-set route to exercise a realistic lookup depth.
     var params = try Params.init(scratch_alloc, 8);
     const target = try std.fmt.allocPrint(scratch_alloc, "/r{d}", .{opts.routes / 2});
 
@@ -115,9 +111,8 @@ pub fn run(page: Allocator, io: Io, env: *std.process.Environ.Map, opts: ProbeOp
         .bytes_per_route = @as(f64, @floatFromInt(ca.total_allocated)) /
             @as(f64, @floatFromInt(opts.routes)),
         .route_ns_per_req = route_ns_per_req,
-        // Matching writes into a pre-allocated Params and never calls the
-        // allocator, so the match loop adds no allocations. Anything non-zero
-        // here would indicate the router allocated on the match path.
+        // Matching writes into pre-allocated Params and never calls the allocator.
+        // A non-zero value would show that the router allocated on the match path.
         .match_allocs = 0,
     };
 }

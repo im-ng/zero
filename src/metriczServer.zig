@@ -7,14 +7,14 @@ const httpz = root.httpz;
 const constants = root.constants;
 const utils = root.utils;
 
-// Pointer to the app's metric registry, set at create() time. The standalone
-// metrics server has no `Context`, so the `/metrics` handler reaches the
-// registry through this single-process global.
+// Pointer to the app metric registry, set in `create()`. The standalone metrics
+// server has no `Context`, so the `/metrics` handler reaches the registry
+// through this single-process global.
 var appMetricz: ?*root.metricz = null;
 
-/// Where the standalone /metrics listener binds. `.all` exposes it on the
-/// pod/service IP (the default); `.localhost` keeps it pod-private and needs a
-/// same-pod sidecar or port-forward for Prometheus to scrape it.
+/// Address where the standalone /metrics listener binds. `.all` exposes it on
+/// the pod/service IP (the default). `.localhost` keeps it pod-private and
+/// needs a same-pod sidecar or port-forward for Prometheus to scrape it.
 pub const BindAddress = enum { all, localhost };
 
 port: u16 = 0,
@@ -64,7 +64,7 @@ pub fn Run(self: *Self) !Thread {
         self.container.allocator,
         .{
             .address = switch (self.bind) {
-                // Prometheus scrapes the pod/service IP by default; use
+                // Prometheus scrapes the pod/service IP by default. Use
                 // METRICS_BIND=localhost only with a same-pod sidecar.
                 .all => httpz.Config.Address.all(self.port),
                 .localhost => httpz.Config.Address.localhost(self.port),
@@ -81,8 +81,8 @@ pub fn Run(self: *Self) !Thread {
 
 fn metrics(_: *httpz.Request, res: *httpz.Response) !void {
     if (appMetricz) |mz| {
-        // Use a scoped arena instead of the global page_allocator per scrape so
-        // the metrics endpoint doesn't accumulate unbounded kernel pages.
+        // Use a scoped arena per scrape instead of the global page_allocator, so
+        // the metrics endpoint does not accumulate unbounded kernel pages.
         var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
         defer arena.deinit();
 
@@ -90,9 +90,9 @@ fn metrics(_: *httpz.Request, res: *httpz.Response) !void {
     }
 }
 
-/// Closes the listener so the metrics thread unblocks and exits. Safe to call
-/// from a signal handler (no allocation / teardown). Pair with `deinit()` once
-/// the thread has been joined.
+/// Close the listener so the metrics thread unblocks and exits. Safe to call
+/// from a signal handler (no allocation or teardown). Pair it with `deinit()`
+/// after the thread has been joined.
 pub fn stop(self: *Self) void {
     self.m.stop();
 }

@@ -20,8 +20,8 @@ pub fn main(init: std.process.Init) !void {
 
     try app.get("/", index);
 
-    // Subscribe through the unified interface; the backend (Kafka / MQTT / NATS)
-    // is chosen by PUBSUB_BACKEND in configs/.env.
+    // Subscribe through the unified interface; the backend (Kafka, MQTT or
+    // NATS) is chosen by PUBSUB_BACKEND in configs/.env.
     try app.addPubSubSubscription(default_topic, onMessage);
 
     try app.run();

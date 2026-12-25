@@ -3,12 +3,13 @@ const root = @import("../zero.zig");
 const natslib = root.natslib;
 const utils = root.utils;
 
-/// NATS JetStream KV-backed store. Requires a JetStream-enabled NATS connection
-/// (`container.Nats` with `js` initialized); the bucket is created on registration.
+/// NATS JetStream KV-backed store. It needs a JetStream-enabled NATS connection
+/// (`container.Nats` with `js` initialized). The bucket is created on registration.
 pub const KVNats = struct {
     kv: natslib.jetstream.KeyValue,
 
-    /// Frees the wrapper. `kv` is borrowed from `container.Nats`, destroyed separately.
+    /// Frees the wrapper. `kv` is borrowed from `container.Nats` and destroyed
+    /// separately.
     pub fn deinit(self: *KVNats, allocator: std.mem.Allocator) void {
         allocator.destroy(self);
     }
@@ -43,8 +44,8 @@ pub const KVNats = struct {
     }
 
     pub fn expire(_: *KVNats, _: *root.Context, _: []const u8, _: i64) !void {
-        // JetStream KV has bucket-level TTL only; per-key expiry is not supported
-        // by the protocol, so we surface it as an error rather than silently no-op.
+        // JetStream KV supports bucket-level TTL only; the protocol has no
+        // per-key expiry, so return an error instead of a silent no-op.
         return error.Unsupported;
     }
 };

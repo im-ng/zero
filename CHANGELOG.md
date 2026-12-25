@@ -51,8 +51,10 @@ CPU (the v0.5.4 binaries crashed with SIGILL on CPUs without AVX-512).
   It returns `null` there now.
 - **`ctx.provider`** — is now set from the container's auth provider. Nothing
   assigned it before.
-- **Release build** — `Job.getTick` now returns a `tick` value. It returned a
-  pointer to a stack temporary, which passed in Debug but failed in ReleaseSafe.
+- **Metrics bind address** — `METRICS_BIND` accepts `all` (default) or
+  `localhost`. The default binds all interfaces so Prometheus can scrape the
+  pod or service IP. Set `localhost` to keep the listener private to the pod.
+  An invalid value fails startup with `error.InvalidMetricsBind`.
 - **API freeze gate** — `src/api_freeze_test.zig` pins the public names of
   `Context` and `App`. A rename or a removal fails the build until the list
   is updated on purpose.
@@ -80,6 +82,14 @@ CPU (the v0.5.4 binaries crashed with SIGILL on CPUs without AVX-512).
   cronz does not install signal handlers; zero still owns shutdown. The public
   `zero.dotenv`, `zero.regexp`, `zero.scheduler` and `zero.cronJob` re-exports
   are removed. `zero.tick` now aliases `cronz.DateTime`.
+- **Hello SQLite example** — `examples/zero-hello-sqlite` follows the
+  quickstart: `/json` stays, and `GET /notes` / `POST /notes` persist to
+  `./data/hello.db` across restarts. It uses the default 4-connection SQLite
+  pool and automatic WAL/busy timeout instead of manual PRAGMAs.
+- **SQLite / startup leaks** — SQLite frees the sentinel path after opening the
+  pool, and startup hooks free the per-request SQL session for SQLite and
+  MySQL. `zero-sqlite` no longer pins `SQLITE_POOL_SIZE=1` or enables WAL and
+  `busy_timeout` by hand.
 
 ## [0.5.4] — current main
 

@@ -43,7 +43,7 @@ pub fn main(init: std.process.Init) !void {
     try migrations.all(app);
     try app.runMigrations();
 
-    app.onStartup(enableWalMode);
+    app.onStartup(configureSqlite);
 
     try app.get("/", index);
     try app.post("/sqlite/users", createUser);
@@ -56,16 +56,11 @@ pub fn main(init: std.process.Init) !void {
     try app.run();
 }
 
-fn enableWalMode(ctx: *Context) !void {
-    // journal_mode returns a row ("wal"), so read it with queryRow. exec is for
-    // statements that produce no rows and rejects this pragma with
-    // ExecReturnedData.
-    const JournalMode = struct { journal_mode: []const u8 };
-    _ = try ctx.SQL.queryRow(ctx, JournalMode, "PRAGMA journal_mode=WAL", .{});
+fn configureSqlite(ctx: *Context) !void {
+    // WAL, a 5000 ms busy_timeout, and the connection pool are configured by
+    // SQLite.init for each writable connection. These pragmas are application
+    // choices.
     _ = try ctx.SQL.exec(ctx, "PRAGMA synchronous=NORMAL", .{});
-    // busy_timeout also returns a row (column "timeout").
-    const BusyTimeout = struct { timeout: i64 };
-    _ = try ctx.SQL.queryRow(ctx, BusyTimeout, "PRAGMA busy_timeout=5000", .{});
     _ = try ctx.SQL.exec(ctx, "PRAGMA foreign_keys=ON", .{});
 }
 
@@ -86,11 +81,11 @@ pub fn index(ctx: *Context) !void {
         \\ ===========================
         \\
         \\ CRUD Endpoints:
+        \\ POST   /sqlite/users         - Create user
         \\ GET    /sqlite/users         - List all users
         \\ GET    /sqlite/users/{id}    - Get user by ID
         \\ PUT    /sqlite/users/{id}    - Update user
         \\ DELETE /sqlite/users/{id}    - Delete user
-        \\ GET    /sqlite/init          - Initialize database
         \\ GET    /memory               - System info
     ;
 }

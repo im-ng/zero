@@ -1,9 +1,8 @@
 //! Entry point for the prebuilt `zero` CLI (the migrator).
 //!
-//! The release binary needs none of the framework's datasources, so this root
-//! module imports only the CLI and the migration generator. Keeping the graph
-//! this small means the shipped binary compiles from the pinned target query
-//! alone and links nothing beyond libc.
+//! The release binary needs no framework datasources. This root module imports
+//! only the CLI and the migration generator. With this small graph, the binary
+//! compiles for the pinned target and links only libc.
 const std = @import("std");
 const cli = @import("cli.zig");
 

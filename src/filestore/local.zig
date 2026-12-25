@@ -3,16 +3,17 @@ const Io = std.Io;
 const root = @import("../zero.zig");
 const constants = root.constants;
 
-/// Hard cap on directory-tree depth `walk` will descend. Filesystems are
-/// shallow in practice; a deeper tree is a malformed/attack input and must
-/// fail fast rather than recurse without bound.
+/// Hard limit on the directory depth that `walk` descends. Real filesystems are
+/// shallow. A deeper tree is malformed or hostile input and must fail fast
+/// instead of recursing without bound.
 const max_walk_depth: usize = 64;
-// Hard cap on the number of keys `list` will return. An unbounded listing lets
-// a store with many files OOM the request; callers that need more must page
+// Hard limit on the number of keys that `list` returns. An unbounded listing
+// lets a store with many files exhaust request memory. Callers that need more
+// must page.
 const max_list_entries: usize = 100_000;
 
-/// Local-disk file store. Keys are treated as posix-style relative paths under
-/// a configured root directory; `..` segments are rejected to prevent path
+/// Local-disk file store. Keys are POSIX-style relative paths under a
+/// configured root directory. `..` segments are rejected to prevent path
 /// traversal outside the root.
 pub const FileStoreLocal = struct {
     allocator: std.mem.Allocator,
@@ -25,22 +26,21 @@ pub const FileStoreLocal = struct {
 
         self.* = .{ .allocator = allocator, .root_dir = root_dir };
 
-        // Create the root eagerly so the store is usable immediately.
+        // Create the root at open time, so `get` and `create` can rely on it.
         std.Io.Dir.cwd().createDirPath(root.utils.io, root_dir) catch |err| {
             if (err != error.PathAlreadyExists) return err;
         };
         return self;
     }
 
-    /// Frees the `FileStoreLocal` wrapper. `root_dir` is a borrowed config/env
-    /// slice, so only the struct itself is released.
+    /// Free the `FileStoreLocal` struct. `root_dir` is a borrowed config slice, so
+    /// this function releases only the struct.
     pub fn deinit(self: *FileStoreLocal, allocator: std.mem.Allocator) void {
         allocator.destroy(self);
     }
 
-    /// Resolve `key` to an absolute-ish path under `root_dir`, rejecting any
-    /// `..` segment. The returned path is allocated with `ctx.allocator` and
-    /// owned by the caller.
+    /// Resolve `key` to a path under `root_dir` and reject any `..` segment. The
+    /// result uses `ctx.allocator` and is owned by the caller.
     fn resolve(self: *FileStoreLocal, ctx: *root.Context, key: []const u8) ![]const u8 {
         var total: usize = self.root_dir.len;
         var it = std.mem.splitScalar(u8, key, '/');
@@ -121,9 +121,9 @@ pub const FileStoreLocal = struct {
         return out.toOwnedSlice();
     }
 
-    // Bounded, sorted pagination over the same key set as `list`. Sorting makes
-    // the offset/limit window deterministic across requests; the `max_list_entries`
-    // cap in `walk` still bounds total keys.
+    // Paginate the same key set as `list` with a bounded, sorted result. Sorting
+    // makes the offset and limit window deterministic across requests. The
+    // `max_list_entries` limit in `walk` still bounds the total key count.
     pub fn listPaginated(
         self: *FileStoreLocal,
         ctx: *root.Context,
@@ -168,8 +168,8 @@ pub const FileStoreLocal = struct {
         out: *std.array_list.Managed([]const u8),
         depth: usize,
     ) !void {
-        // Fail fast on an unexpectedly deep tree instead of recursing forever.
-        // A runtime check (not `std.debug.assert`) so the guard holds in
+        // Fail fast on an unexpectedly deep tree instead of recursing without bound.
+        // Use a runtime check, not `std.debug.assert`, so the guard holds in
         // ReleaseFast too.
         if (depth > max_walk_depth) return error.FileStoreTooDeep;
         var d = std.Io.Dir.cwd().openDir(root.utils.io, dir, .{ .iterate = true }) catch |err| {
@@ -187,20 +187,18 @@ pub const FileStoreLocal = struct {
                 continue;
             }
 
-            // Strip the root prefix (+ leading separator) to get the relative key.
+            // Strip the root prefix and leading separator to get the relative key.
             if (child.len <= self.root_dir.len) continue;
             const rel = child[self.root_dir.len + 1 ..];
             if (prefix.len == 0 or std.mem.startsWith(u8, rel, prefix)) {
                 try out.append(try allocator.dupe(u8, rel));
-                // Bound the listing so a huge store cannot OOM the request.
+                // Bound the listing so a huge store cannot exhaust request memory.
                 if (out.items.len >= max_list_entries) return error.FileStoreListTooLarge;
             }
             allocator.free(child);
         }
     }
 };
-
-// ===================== Tests =====================
 
 test "FileStoreLocal: create/get/delete/list + path-traversal guard" {
     const ta = std.testing;
@@ -243,7 +241,7 @@ test "FileStoreLocal: create/get/delete/list + path-traversal guard" {
     try store.delete(&ctx, "docs/readme.txt");
     try ta.expectEqual(@as(?[]const u8, null), try store.get(&ctx, "docs/readme.txt"));
 
-    // path traversal must be rejected
+    // Reject path traversal.
     try ta.expectError(error.InvalidFilePath, store.get(&ctx, "../escape.txt"));
     try ta.expectError(error.InvalidFilePath, store.create(&ctx, "a/../../escape.txt", "x"));
 }

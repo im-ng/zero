@@ -5,9 +5,9 @@ const migrate = zero.migrate;
 
 pub const migrationNumber: i64 = 1790080271;
 
-/// Cassandra (wide-column) schema. CQL uses `text` types and a single primary
-/// key; the migration is tagged `.backend =.cassandra` so it only runs when
-/// Cassandra is the active `ctx.NoSQL`.
+/// Cassandra wide-column schema. CQL uses `text` types and one primary key.
+/// The migration has `.backend = .cassandra`, so it runs only when Cassandra is
+/// the active `ctx.NoSQL`.
 pub fn create_schema_cassandra_run(c: *Context) anyerror!void {
     const query =
         \\ CREATE TABLE IF NOT EXISTS users (id text PRIMARY KEY, data text)

@@ -27,7 +27,6 @@ pub fn main(init: std.process.Init) !void {
 }
 
 fn prepareMigrations(a: *App) !void {
-    // 1. add todo table
     const addTodoMigration = &migrate{
         .migrationNumber = 1760947008,
         .run = addTodoTable,
@@ -38,7 +37,6 @@ fn prepareMigrations(a: *App) !void {
     try a.addMigration(key, addTodoMigration);
     a.container.allocator.free(key);
 
-    // 2. add todo entries
     const todoEntries = &migrate{
         .migrationNumber = 1760953394,
         .run = addTodoEntries,

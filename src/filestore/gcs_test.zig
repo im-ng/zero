@@ -124,14 +124,14 @@ test "GCS fetches bearer token via client-credentials grant" {
     defer arena.deinit();
     const alloc = arena.allocator();
 
-    // Token endpoint returns an OAuth2 token response.
+    // Token endpoint that returns an OAuth2 token response.
     var token_fs = try fakeserver.FakeServer.start(.{
         .status = 200,
         .body = "{\"access_token\":\"FAKE_TOKEN\",\"expires_in\":3600}",
     });
     defer token_fs.stop();
 
-    // Storage endpoint returns the object body for the authenticated GET.
+    // Storage endpoint that returns the object body for the authenticated GET.
     var storage_fs = try fakeserver.FakeServer.start(.{ .status = 200, .body = "secret" });
     defer storage_fs.stop();
 

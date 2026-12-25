@@ -4,8 +4,8 @@ const builtin = @import("builtin");
 const utils = @import("../utils.zig");
 const root = @import("../zero.zig");
 
-/// Read an integer sysctl value by name. Returns null when the OID is absent
-/// or the value is not numeric; both are normal on non-Darwin systems.
+/// Read an integer sysctl value by name. Return null when the OID is absent or
+/// the value is not numeric; both are normal on non-Darwin systems.
 fn sysctlInt(name: []const u8) ?usize {
     const result = std.process.run(
         std.heap.page_allocator,
@@ -18,11 +18,9 @@ fn sysctlInt(name: []const u8) ?usize {
     return std.fmt.parseInt(usize, text, 10) catch null;
 }
 
-/// Retrieves the current memory usage statistics.
-/// Cross-platform: delegates to `zf.gather` so this works on macOS (sysctl) as
-/// well as Linux (/proc/meminfo), instead of reading /proc directly. Reports
-/// system-wide memory, not per-process.
-/// Returns a `MemUsage` struct with the current memory usage statistics.
+/// Return system-wide memory usage statistics, not per-process statistics.
+/// Delegates to `zf.gather`, so it works on macOS (sysctl) and Linux
+/// (/proc/meminfo) without reading /proc directly.
 pub fn usage() !MemUsage {
     var sys = root.sysinfo.gather.gather(std.heap.page_allocator, utils.io);
     defer sys.deinit();
@@ -32,8 +30,8 @@ pub fn usage() !MemUsage {
     meminfo.free = sys.free_memory orelse 0;
     meminfo.available = meminfo.free;
 
-    // zf's macOS gather only reads hw.memsize; it leaves free_memory null.
-    // Fill it from the VM page counters so usage() is correct on macOS too.
+    // zf's macOS gather reads only hw.memsize and leaves free_memory null. Fill
+    // it from the VM page counters so usage() is correct on macOS too.
     if (builtin.os.tag == .macos and meminfo.free == 0) {
         const pages = sysctlInt("vm.page_free_count") orelse 0;
         const page_size = sysctlInt("hw.pagesize") orelse 0;
@@ -46,35 +44,35 @@ pub fn usage() !MemUsage {
     return meminfo;
 }
 
-/// Sets the value of a field in the `MemUsage` struct.
-/// - `value`: A pointer to the field to be set.
-/// - `line`: The line of text containing the field value.
-/// - `section`: The section of the line that contains the field name.
+/// Set a `MemUsage` field from a text line.
+/// - `value`: pointer to the field to set.
+/// - `line`: line of text that contains the value.
+/// - `section`: line prefix that contains the field name.
 fn setValue(value: *usize, line: []const u8, section: []const u8) !void {
     if (std.mem.startsWith(u8, line, section)) {
         value.* = try std.fmt.parseInt(usize, std.mem.trim(u8, line[section.len..], " kB"), 10);
     }
 }
 
-/// Represents the current memory usage statistics.
+/// Current memory usage statistics.
 const MemUsage = struct {
-    /// The total amount of physical memory.
+    /// Total physical memory.
     total: usize = 0,
-    /// The amount of free physical memory.
+    /// Free physical memory.
     free: usize = 0,
-    /// The amount of memory available for new allocations.
+    /// Memory available for new allocations.
     available: usize = 0,
-    /// The amount of memory used for caching.
+    /// Memory used for caching.
     cached: usize = 0,
-    /// The amount of memory used for buffers.
+    /// Memory used for buffers.
     buffers: usize = 0,
-    /// The total amount of swap space.
+    /// Total swap space.
     total_swap: usize = 0,
-    /// The amount of free swap space.
+    /// Free swap space.
     free_swap: usize = 0,
 
-    /// Calculates the percentage of memory used.
-    /// Returns the percentage of memory used as a `f32` value, or an error if the memory usage statistics are not initialized.
+    /// Return the percentage of memory used as an `f32`. Return
+    /// `error.MemUsageUninitialized` when total or free memory is zero.
     pub fn percentageUsed(self: MemUsage) !f32 {
         if (self.total == 0 or self.free == 0) {
             return error.MemUsageUninitialized;
@@ -85,12 +83,10 @@ const MemUsage = struct {
     }
 };
 
-// ===================== Tests =====================
-
 test "memory" {
     const mem_usage = try usage();
-    // Cross-platform: zf.gather reports total and free (available) system memory.
-    // Per-process cached/buffers/swap detail is Linux-only and not provided here.
+    // zf.gather reports total and free (available) system memory. Per-process
+    // cached, buffers and swap detail is Linux-only and not provided here.
     try testing.expect(mem_usage.total != 0);
     try testing.expect(mem_usage.free != 0);
     try testing.expect(mem_usage.available != 0);

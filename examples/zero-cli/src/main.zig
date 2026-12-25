@@ -18,18 +18,12 @@ pub fn main(init: std.process.Init) !void {
     var gpa: std.heap.DebugAllocator(.{}) = .init;
     const allocator = gpa.allocator();
 
-    // CLI mode: wires up config, logging, container/datasources and migrations
-    // but starts NO HTTP or metrics server. Dispatch commands with runCmd.
+    // CLI mode: wire config, logging, container, datasources, and migrations but
+    // start no HTTP or metrics server. Dispatch commands with `runCmd`.
     const app = try App.newCmd(allocator, init.io, init.environ_map);
 
-    // In-process OLAP SQL engine for the demo (no external service required).
-    // A file path is used (not ":memory:") so `seed` and `list` share state
-    // across separate CLI invocations. Swap for addSQL / addSQLite / addNoSQL
-    // to drive other backends from the CLI.
-    // try app.addDuckDB(app.config.get("DUCKDB_PATH"));
-
-    // Register subcommands. Flags passed after the command are parsed into
-    // ctx.params (e.g. `--name John` -> ctx.cliParam("name") == "John").
+    // Register subcommands. Flags after the command are parsed into `ctx.params`
+    // (e.g. `--name John` -> `ctx.cliParam("name") == "John"`).
     try app.subCommand("seed", seed, .{ .description = "create + populate the demo table" });
     try app.subCommand("list", list, .{ .description = "list rows from the demo table" });
     try app.subCommand("greet", greet, .{ .description = "print a greeting (pass --name <who>)" });

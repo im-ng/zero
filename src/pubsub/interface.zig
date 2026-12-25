@@ -1,8 +1,8 @@
 const std = @import("std");
 const root = @import("../zero.zig");
 
-/// Unified inbound message. A tagged union over the per-backend message
-/// types so subscribe hooks can read the payload regardless of backend.
+/// Unified inbound message. A tagged union over per-backend message types so
+/// subscribe hooks can read the payload whatever the backend.
 pub const Message = union(enum) {
     mqtt: *root.mqMessage,
     kafka: *root.kafkaMessage,
@@ -14,30 +14,29 @@ pub const Message = union(enum) {
 
 /// Unified pub/sub interface (type-erased VTable).
 /// Wraps any configured backend (MQTT, Kafka, NATS) behind a stable
-/// function-pointer table. Handler code uses `ctx.PubSub.publish(...)` /
-/// `ctx.PubSub.subscribe(...)` without knowing or reading the backend.
+/// function-pointer table. Handler code calls `ctx.PubSub.publish(...)` or
+/// `ctx.PubSub.subscribe(...)` without knowing the backend.
 pub const Interface = struct {
     ptr: *anyopaque,
     vtable: *const VTable,
-    /// Backends with a native dead-letter mechanism (SQS redrive policy, GCP
-    /// dead-letter subscriptions) set this so `dispatch.runHook` does NOT also
-    /// do an app-level DLQ republish. The app-level republish posts to
-    /// `<subject>.dlq`, which for a single-queue SQS client would re-enter the
-    /// same queue and loop forever.
+    /// Set when a backend has a native dead-letter mechanism (SQS redrive
+    /// policy, GCP dead-letter subscriptions). Then `dispatch.runHook` skips
+    /// the app-level DLQ republish. That republish posts to `<subject>.dlq`,
+    /// which re-enters the same queue on a single-queue SQS client and loops
+    /// forever.
     native_dlq: bool = false,
 
     pub const VTable = struct {
-        /// Publishes `payload` to `subject`. `key` is the optional partition
-        /// key: Kafka uses it to keep related messages on the same partition.
-        /// Backends without partitioning ignore it.
+        /// Publishes `payload` to `subject`. The optional `key` is the partition
+        /// key: Kafka keeps related messages on the same partition. Backends
+        /// without partitioning ignore it.
         publish: *const fn (*anyopaque, []const u8, []const u8, ?[]const u8) anyerror!void,
         subscribe: *const fn (*anyopaque, []const u8, *const fn (*root.Context) anyerror!void) anyerror!void,
     };
 
-    /// Build a handle for an app that configured no pub/sub backend. It is what
-    /// `ctx.PubSub` holds in that case, so handler code can call `publish` and
-    /// `subscribe` unconditionally. Both return `error.PubSubNotConfigured`,
-    /// and `ptr` is never dereferenced.
+    /// Builds a handle for an app with no pub/sub backend. `ctx.PubSub` holds
+    /// it so handler code calls `publish` and `subscribe` unconditionally. Both
+    /// return `error.PubSubNotConfigured`, and code never dereferences `ptr`.
     pub fn unconfigured() Interface {
         return .{ .ptr = undefined, .vtable = &unconfigured_vtable };
     }
@@ -64,13 +63,13 @@ pub const Interface = struct {
         return error.PubSubNotConfigured;
     }
 
-    /// Publish without a partition key.
+    /// Publishes without a partition key.
     pub fn publish(self: Interface, subject: []const u8, payload: []const u8) !void {
         return self.vtable.publish(self.ptr, subject, payload, null);
     }
 
-    /// Publish with a partition key. Kafka routes messages with the same key
-    /// to the same partition, preserving order. Other backends ignore the key.
+    /// Publishes with a partition key. Kafka routes messages with the same key
+    /// to the same partition and preserves order. Other backends ignore the key.
     pub fn publishWithKey(
         self: Interface,
         subject: []const u8,
@@ -80,10 +79,10 @@ pub const Interface = struct {
         return self.vtable.publish(self.ptr, subject, payload, key);
     }
 
-    /// Bounded retry policy for outbound publishes. On a transient
-    /// publish failure, retries up to `attempts` times, sleeping `backoff_ms`
-    /// between tries. `attempts == 1` (the default) is equivalent to `publish`.
-    /// The caller's `io` is required so the backoff can suspend the task.
+    /// Bounded retry policy for outbound publishes. On a transient failure, it
+    /// retries up to `attempts` times and sleeps `backoff_ms` between tries.
+    /// `attempts == 1` (the default) is equivalent to `publish`. The caller's
+    /// `io` is required so backoff can suspend the task.
     pub const RetryOptions = struct {
         attempts: usize = 1,
         backoff_ms: u64 = 0,
@@ -116,7 +115,8 @@ pub const Interface = struct {
         return self.vtable.subscribe(self.ptr, subject, hook);
     }
 
-    /// Alias for `subscribe`, matching the app-level `addPubSubSubscription` naming.
+    /// Alias for `subscribe`, matching the app-level `addPubSubSubscription`
+    /// name.
     pub fn addSubscriber(self: Interface, subject: []const u8, hook: *const fn (*root.Context) anyerror!void) !void {
         return self.subscribe(subject, hook);
     }
@@ -155,7 +155,7 @@ test "publish forwards the partition key through the vtable" {
 
 test "an unconfigured handle fails every call with PubSubNotConfigured" {
     // `ptr` is undefined on purpose: the unconfigured vtable must return before
-    // it looks at the backend.
+    // it reads the backend.
     const ps = Interface.unconfigured();
 
     const Hook = struct {

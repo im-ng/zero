@@ -1,24 +1,24 @@
 const std = @import("std");
 const root = @import("../zero.zig");
 
-/// OAuth2 client-credentials token response (subset we depend on).
+/// OAuth2 client-credentials token response (the subset this client uses).
 pub const TokenResp = struct {
     access_token: []const u8,
     expires_in: u64 = 3600,
 };
 
-/// Result of `fetchToken`: the caller-owned access token plus the actual
-/// `expires_in` the provider returned (so callers refresh on the real lifetime
-/// instead of assuming 3600s).
+/// Result of `fetchToken`: the caller-owned access token and the actual
+/// `expires_in` from the provider, so callers refresh on the real lifetime
+/// instead of assuming 3600 seconds.
 pub const TokenResult = struct {
     access_token: []const u8,
     expires_in: u64 = 3600,
 };
 
-/// Fetches an OAuth2 access token via the client-credentials grant and returns
-/// a caller-owned token (free with `allocator.free`) plus its real `expires_in`.
-/// Used by both the GCS file store and GCP Pub/Sub so the token-fetch logic
-/// lives in one place.
+/// Fetch an OAuth2 access token with the client-credentials grant. Return a
+/// caller-owned token (free it with `allocator.free`) and its real `expires_in`.
+/// Both the GCS file store and GCP Pub/Sub use this, so token-fetch logic lives
+/// in one place.
 pub fn fetchToken(
     allocator: std.mem.Allocator,
     io: std.Io,

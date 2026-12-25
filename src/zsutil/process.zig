@@ -3,10 +3,8 @@ const testing = std.testing;
 const root = @import("../zero.zig");
 const utils = root.utils;
 
-/// Retrieves the current process statistics.
-/// This function reads the process usage statistics from the `/proc/process-id/status` file and returns a `ProcessStatus`
-/// struct containing the values.
-/// Returns a `ProcessStatus` struct with the current memory usage statistics.
+/// Reads process statistics from the `/proc/process-id/status` file `path` and
+/// returns a `ProcessStatus` with the parsed values.
 pub fn usage(allocator: std.mem.Allocator, path: []const u8) !ProcessStatus {
     const file = try std.Io.Dir.openFileAbsolute(utils.io, path, .{});
     defer file.close(utils.io);
@@ -29,10 +27,7 @@ pub fn usage(allocator: std.mem.Allocator, path: []const u8) !ProcessStatus {
     return info;
 }
 
-/// Sets the value of a field in the `MemUsage` struct.
-/// - `value`: A pointer to the field to be set.
-/// - `line`: The line of text containing the field value.
-/// - `section`: The section of the line that contains the field name.
+/// Parses the value for field `section` from `line` and stores it in `value`.
 fn setValue(allocator: std.mem.Allocator, value: *u64, line: []const u8, section: []const u8) !void {
     if (std.mem.startsWith(u8, line, section)) {
         const v = std.mem.trim(u8, line[section.len..], " kB");
@@ -56,7 +51,7 @@ fn setValue(allocator: std.mem.Allocator, value: *u64, line: []const u8, section
     }
 }
 
-/// Represents the current process status info.
+/// Current process status information.
 pub const ProcessStatus = struct {
     threads: u64 = 0,
     rssAnon: u64 = 0,
@@ -64,8 +59,6 @@ pub const ProcessStatus = struct {
     vmHWM: u64 = 0,
     vmRSS: u64 = 0,
 };
-
-// ===================== Tests =====================
 
 test "setValue parses VmHWM line" {
     const allocator = std.testing.allocator;

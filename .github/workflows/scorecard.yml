@@ -1,8 +1,8 @@
 name: Scorecard
 
-# Public supply-chain posture check: the OpenSSF Scorecard publishes a score
-# badge and uploads its findings to code scanning. Runs weekly, whenever a
-# branch protection rule changes, and on pushes to main.
+# Run the OpenSSF Scorecard supply-chain check. It publishes a score badge
+# and uploads its findings to code scanning. It runs weekly, when a branch
+# protection rule changes, and on pushes to main.
 on:
   branch_protection_rule:
   schedule:
@@ -19,8 +19,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       # `id-token` lets the action sign its results with a short-lived Sigstore
-      # certificate. `security-events` uploads the SARIF report to code
-      # scanning. The rest are the read scopes the checks inspect.
+      # certificate. `security-events` uploads the SARIF report to code scanning.
+      # The remaining scopes are read-only scopes that the checks inspect.
       security-events: write
       id-token: write
       contents: read

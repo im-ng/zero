@@ -4,12 +4,12 @@ const openssl = @import("openssl");
 const builtin = @import("builtin");
 
 /// True when the `openssl` C bindings were compiled in. The framework always
-/// builds with OpenSSL (it is already linked for the Postgres client), so this
-/// is fixed at true here; the stub module exists only for parity.
+/// builds with OpenSSL (already linked for the Postgres client), so this is
+/// fixed at true here. The stub module exists only for parity.
 pub const has_openssl = true;
 
-/// Raw OpenSSL C bindings produced by `translate-c`. Re-exported so callers can
-/// reach symbols not wrapped by this module (e.g. `tlso.openssl_c.SSL_new`).
+/// Raw OpenSSL C bindings from `translate-c`. Re-exported so callers can reach
+/// symbols this module does not wrap (for example `tlso.openssl_c.SSL_new`).
 pub const openssl_c = openssl;
 
 /// Opaque OpenSSL context handle.
@@ -17,19 +17,19 @@ pub const SSLCtx = openssl.SSL_CTX;
 
 /// Options forwarded to `initializeSSLContext` and the TLS handshake.
 pub const TlsOpts = struct {
-    /// When true, the peer certificate chain is verified against `ca_path`
-    /// (or the system default CA bundle when `ca_path` is null).
+    /// When true, verifies the peer certificate chain against `ca_path`, or the
+    /// system default CA bundle when `ca_path` is null.
     verify: bool = false,
-    /// PEM file (or directory) of trusted CA certificates.
+    /// PEM file or directory of trusted CA certificates.
     ca_path: ?[]const u8 = null,
-    /// SNI name. Sent as SNI only when it is a DNS name (never an IP literal,
-    /// which OpenSSL rejects). With `identity` it is also the hostname used for
+    /// SNI name. Sent as SNI only for a DNS name, never an IP literal, which
+    /// OpenSSL rejects. With `identity` it is also the hostname used for
     /// certificate verification.
     server_name: ?[]const u8 = null,
-    /// When true (and `verify` is set), the peer certificate must also match
+    /// When true and `verify` is set, the peer certificate must also match
     /// `server_name` (hostname or IP). Chain validation alone (`verify_ca` in
-    /// MySQL terms) needs CA trust only, because self-signed server certificates
-    /// commonly carry no usable SAN for the host they serve.
+    /// MySQL terms) needs only CA trust, because self-signed server certificates
+    /// often carry no usable SAN for the host they serve.
     identity: bool = false,
     /// Client certificate (PEM) for mutual TLS.
     cert_file: ?[]const u8 = null,
@@ -37,8 +37,8 @@ pub const TlsOpts = struct {
     key_file: ?[]const u8 = null,
 };
 
-/// Dump the OpenSSL error queue to stderr. Call after any OpenSSL failure so
-/// the diagnostic reason is not lost.
+/// Dumps the OpenSSL error queue to stderr. Call it after any OpenSSL failure
+/// so the diagnostic reason is not lost.
 pub fn printSSLError() void {
     const bio = openssl.BIO_new(openssl.BIO_s_mem()) orelse return;
     defer _ = openssl.BIO_free(bio);
@@ -50,8 +50,8 @@ pub fn printSSLError() void {
     }
 }
 
-/// Build an `SSL_CTX` configured from `opts`: minimum TLS 1.2, optional CA
-/// verification, and optional client certificate + key (mutual TLS).
+/// Builds an `SSL_CTX` from `opts`: minimum TLS 1.2, optional CA verification,
+/// and optional client certificate and key for mutual TLS.
 pub fn initializeSSLContext(opts: TlsOpts) !*SSLCtx {
     const ctx = openssl.SSL_CTX_new(openssl.TLS_client_method()) orelse {
         return error.SSLContextNew;
@@ -62,13 +62,13 @@ pub fn initializeSSLContext(opts: TlsOpts) !*SSLCtx {
         return error.SSLMinVersion;
     }
     // SSL_MODE_AUTO_RETRY hides the WANT_READ/WANT_WRITE renegotiation signals
-    // from the application; with a blocking socket we want a single call.
+    // from the application. With a blocking socket, one call must suffice.
     _ = openssl.SSL_CTX_set_mode(ctx, openssl.SSL_MODE_AUTO_RETRY);
 
     if (opts.verify) {
         // An empty CA path (config key unset) falls back to the system trust
-        // store. Only a non-empty path is handed to OpenSSL, which would
-        // otherwise try to open a file named "" and fail with SSLVerifyPaths.
+        // store. Pass only a non-empty path to OpenSSL; it would otherwise try
+        // to open a file named "" and fail with SSLVerifyPaths.
         if (optStr(opts.ca_path)) |p| {
             var buf: [std.fs.max_path_bytes + 1]u8 = undefined;
             const pz = nullTerm(&buf, p);
@@ -115,17 +115,17 @@ pub fn freeSSLContext(ctx: ?*SSLCtx) void {
     }
 }
 
-/// A TLS session layered over an already-connected `std.Io.net.Stream`. It owns
-/// the `SSL`/`SSL_CTX` and exposes `reader`/`writer` as `std.Io` interfaces so
-/// the MongoDB/Cassandra wire code can read/write through it unchanged.
+/// A TLS session over an already-connected `std.Io.net.Stream`. It owns the
+/// `SSL` and `SSL_CTX` and exposes `reader`/`writer` as `std.Io` interfaces so
+/// the MongoDB/Cassandra wire code reads and writes through it unchanged.
 pub const TlsStream = struct {
     reader: OpenSslReader,
     writer: OpenSslWriter,
     ssl: *openssl.SSL,
     ctx: *openssl.SSL_CTX,
 
-    /// Upgrade `stream` to TLS using `read_buffer`/`write_buffer` as the I/O
-    /// scratch buffers (owned by the caller) and the parameters in `opts`.
+    /// Upgrades `stream` to TLS using caller-owned `read_buffer` and
+    /// `write_buffer` scratch buffers and the parameters in `opts`.
     pub fn handshake(
         stream: Io.net.Stream,
         read_buffer: []u8,
@@ -149,9 +149,9 @@ pub const TlsStream = struct {
                 }
             }
             // Enforce hostname (or IP) verification only when identity checking
-            // is requested; older OpenSSL without SSL_set1_host falls back to
-            // chain-only validation. Chain-only mode (`verify_ca`) keys off the
-            // CA trust store and does not pin the server name.
+            // is requested. Older OpenSSL without SSL_set1_host falls back to
+            // chain-only validation. Chain-only mode (`verify_ca`) relies on
+            // the CA trust store and does not pin the server name.
             if (opts.identity) {
                 _ = openssl.SSL_set1_host(ssl, snz.ptr);
             }
@@ -185,8 +185,8 @@ pub const TlsStream = struct {
         };
     }
 
-    /// Shut down the TLS session and free the OpenSSL handles. Does not close
-    /// the underlying socket — call `stream.close` afterwards.
+    /// Shuts down the TLS session and frees the OpenSSL handles. It does not
+    /// close the underlying socket; call `stream.close` afterwards.
     pub fn close(self: *TlsStream) void {
         _ = openssl.SSL_shutdown(self.ssl);
         openssl.SSL_free(self.ssl);
@@ -294,9 +294,9 @@ fn sslWriteAll(ssl: *openssl.SSL, data: []const u8) Io.Writer.Error!usize {
     return off;
 }
 
-/// Treat a `null` or empty path as absent. Config strings arrive as `""` when a
-/// key is unset; OpenSSL must never receive an empty path (it would try to open
-/// a file named "").
+/// Treats a `null` or empty path as absent. Config strings arrive as `""` when
+/// a key is unset. OpenSSL must never receive an empty path: it would try to
+/// open a file named "".
 fn optStr(s: ?[]const u8) ?[]const u8 {
     if (s) |v| {
         if (v.len == 0) return null;
@@ -305,12 +305,11 @@ fn optStr(s: ?[]const u8) ?[]const u8 {
     return null;
 }
 
-/// Copy `path` into `buf`, a caller-owned buffer that MUST stay alive for the
-/// duration of the OpenSSL `const char *` call that consumes the result, and
-/// return it as a null-terminated slice. The buffer is passed in by the caller
-/// rather than allocated here because returning a slice into a local stack
-/// buffer would dangle — the stack frame is gone by the time OpenSSL reads the
-/// pointer, producing garbage paths (OpenSSL then reports `SSLVerifyPaths`).
+/// Copies `path` into caller-owned `buf` and returns it as a null-terminated
+/// slice. The buffer MUST stay alive for the OpenSSL `const char *` call that
+/// consumes the result. The caller supplies it because returning a slice into a
+/// local stack buffer would dangle. The stack frame is gone when OpenSSL reads
+/// the pointer, so it sees garbage paths and reports `SSLVerifyPaths`.
 fn nullTerm(buf: []u8, path: []const u8) [:0]u8 {
     std.debug.assert(path.len < buf.len);
     @memcpy(buf[0..path.len], path);
@@ -318,8 +317,8 @@ fn nullTerm(buf: []u8, path: []const u8) [:0]u8 {
     return buf[0..path.len :0];
 }
 
-/// A host is a DNS name (not an IP literal) when it contains a non-digit/dot
-/// character and no colon (IPv6). SNI must only be sent for DNS names.
+/// A host is a DNS name (not an IP literal) when it contains a character other
+/// than a digit or dot and no colon (IPv6). Send SNI only for DNS names.
 fn isHostName(host: []const u8) bool {
     if (std.mem.findScalar(u8, host, ':') != null) {
         return false;

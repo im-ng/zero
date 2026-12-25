@@ -10,8 +10,8 @@ pub const std_options: std.Options = .{
 };
 
 // Bybit V5 public spot websocket. Subscribing to `tickers.ETHUSDT` streams the
-// ETH/USDT last price, best bid/ask, and 24h stats in real time, with no
-// credentials required.
+// ETH/USDT last price, best bid/ask, and 24h stats in real time. No credentials
+// are required.
 const BYBIT_WS = "wss://stream.bybit.com/v5/public/spot";
 const ETH_SYMBOL = "ETHUSDT";
 
@@ -22,7 +22,7 @@ pub fn main(init: std.process.Init) !void {
 
     const app: *App = try App.new(allocator, init.io, init.environ_map);
 
-    // The client owns its own background thread, reconnects with backoff, and
+    // The client owns its background thread, reconnects with backoff, and
     // dispatches each frame to `onMessage` with a datasource-wired Context.
     const client = try app.addWebsocketClient("bybit-eth", BYBIT_WS, .{
         .headers = null,
@@ -30,14 +30,14 @@ pub fn main(init: std.process.Init) !void {
         .on_open = onOpen,
         .userdata = null,
     });
-    // Hand the client to its own callbacks so `onMessage` can reply to the
+    // Pass the client to its own callbacks so `onMessage` can reply to the
     // Bybit application-level heartbeat without a global.
     client.userdata = @as(*anyopaque, @ptrCast(client));
 
     try app.run();
 }
 
-// Fired once after the handshake: subscribe to the ETH ticker.
+// Runs once after the handshake: subscribe to the ETH ticker.
 fn onOpen(client: *WebSocketClient, _: ?*anyopaque) !void {
     var buf: [128]u8 = undefined;
     const sub = try std.fmt.bufPrint(
@@ -49,9 +49,9 @@ fn onOpen(client: *WebSocketClient, _: ?*anyopaque) !void {
 }
 
 // Bybit ticker `data` payload. The `tickers` stream carries the last price and
-// 24h stats but no bid/ask (that lives in the `orderbook` stream), and every
-// field arrives as a string. Fields are optional so a frame missing some of
-// them (or a subscription ack with no `data` at all) still parses.
+// 24h stats but no bid/ask (that is in the `orderbook` stream). Every field
+// arrives as a string. All fields are optional so a frame with missing fields
+// (or a subscription ack with no `data`) still parses.
 const Ticker = struct {
     symbol: ?[]const u8 = null,
     lastPrice: ?[]const u8 = null,
@@ -62,10 +62,10 @@ const Envelope = struct {
     data: ?Ticker = null,
 };
 
-// Called for every inbound frame. Reply to Bybit's `{"op":"ping"}` heartbeat
-// (it drops the connection otherwise), then parse and print the ETH ticker.
+// Called for every inbound frame. Answer Bybit's `{"op":"ping"}` heartbeat
+// (or it drops the connection), then parse and print the ETH ticker.
 fn onMessage(ctx: *Context, frame: []const u8, ud: ?*anyopaque) !void {
-    // Bybit's application-level heartbeat: answer with `pong` or it disconnects.
+    // Bybit application-level heartbeat: answer with `pong` or it disconnects.
     if (std.mem.indexOf(u8, frame, "\"op\":\"ping\"") != null) {
         if (ud) |p| {
             const c = @as(*WebSocketClient, @ptrCast(@alignCast(p)));
@@ -80,14 +80,14 @@ fn onMessage(ctx: *Context, frame: []const u8, ud: ?*anyopaque) !void {
         frame,
         .{ .ignore_unknown_fields = true },
     ) catch {
-        // Genuinely unexpected payloads: print so a bad shape is visible
-        // instead of silently dropped.
+        // Print unexpected payloads so a bad shape is visible instead of
+        // silently dropped.
         std.log.err("unparsed ws frame: {s}", .{frame});
         return;
     };
     defer parsed.deinit();
 
-    // Subscription acks and non-ticker frames have no `data`: skip silently.
+    // Subscription acks and non-ticker frames have no `data`. Skip them silently.
     const data = parsed.value.data orelse return;
     const last = data.lastPrice orelse return;
 

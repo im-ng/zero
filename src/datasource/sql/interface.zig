@@ -7,41 +7,42 @@ const SQL = root.SQL;
 const service = root.circuit_breaker;
 const utils = root.utils;
 
-/// Supported database dialects. Resolved at runtime from `DB_DIALECT` so the
-/// same `Interface` handle works for any configured backend without the caller
-/// knowing which one is active. Add new dialects here (e.g. mysql) and a case
-/// in the dialect switch as backends are implemented.
+/// Supported database dialects. The runtime resolves `DB_DIALECT`, so one
+/// `Interface` handle can reach any configured backend. Callers do not need
+/// to know which backend is active. Add new dialects here and add a matching
+/// switch case when the backend is implemented.
 pub const Dialect = enum {
     sqlite,
     postgres,
-    /// In-process OLAP SQL engine (DuckDB). Reuses this relational interface;
-    /// backed by `src/datasource/sql/duckdb.zig` (links `libs/libduckdb.so`).
+    /// In-process DuckDB OLAP SQL engine. This dialect reuses the relational
+    /// interface and uses `src/datasource/sql/duckdb.zig` (links `libs/libduckdb.so`).
     duckdb,
-    /// Columnar OLAP SQL engine (ClickHouse) over HTTP. Reuses this relational
-    /// interface; backed by `src/datasource/sql/clickhouse.zig` (HTTP via `zul`,
-    /// no native driver). Transactions/lastInsertRowID are no-ops (eventually
-    /// consistent).
+    /// ClickHouse columnar OLAP SQL engine over HTTP. This dialect reuses the
+    /// relational interface and uses `src/datasource/sql/clickhouse.zig` (HTTP
+    /// through `zul`, no native driver). Transactions and `lastInsertRowID` are
+    /// no-ops because ClickHouse is eventually consistent.
     clickhouse,
-    /// Wired (network) DuckDB over the Postgres wire protocol (PG-wire front-end
-    /// such as duckgres / PostDuck). Reuses this relational interface; backed by
-    /// `src/datasource/sql/duckgres.zig` (the pure-Zig `pgz` client, no duckdb C lib).
+    /// Network DuckDB over the Postgres wire protocol. The front end can be
+    /// duckgres or PostDuck. This dialect reuses the relational interface and
+    /// uses `src/datasource/sql/duckgres.zig` (pure-Zig `pgz` client, no DuckDB
+    /// C library).
     duckgres,
-    /// MySQL / MariaDB (pure-Zig text-protocol client; see `mysql.zig`).
+    /// MySQL and MariaDB through the pure-Zig text protocol client in `mysql.zig`.
     mysql,
-    /// Test-only dialect backed by `MockBackend`. Lets the `Interface` dispatch
-    /// be exercised without loading a real database driver (keeps the
-    /// coverage/unit-test build free of the native `libsqlite3` dependency that
-    /// aborts under kcov's ptrace, which otherwise blanks the whole report).
+    /// Test-only dialect backed by `MockBackend`. It lets tests exercise
+    /// `Interface` dispatch without a real database driver. This keeps the
+    /// coverage build free of native `libsqlite3`, which aborts under kcov's
+    /// ptrace and blanks the report.
     mock,
-    /// No SQL backend is configured. `ctx.SQL` still exists so a handler can be
-    /// written against one shape, but every call returns `error.SQLNotConfigured`
-    /// instead of reading an undefined backend pointer.
+    /// No SQL backend is configured. `ctx.SQL` still exists, so a handler can use
+    /// one shape. Every call returns `error.SQLNotConfigured` and never reads the
+    /// undefined backend pointer.
     none,
 };
 
-/// Native-free backend used by tests to verify `Interface` dispatch. It records
-/// the calls made through the type-erased `Interface` so tests can assert that
-/// dispatch reached the right method, without touching a real database.
+/// Native-free backend for tests of `Interface` dispatch. It records calls
+/// made through the type-erased handle, so tests can assert that dispatch
+/// reached the correct method without a real database.
 pub const MockBackend = struct {
     query_row_calls: u32 = 0,
     query_rows_calls: u32 = 0,
@@ -51,8 +52,8 @@ pub const MockBackend = struct {
     exec_calls: u32 = 0,
     last_id: i64 = 1,
     affected: usize = 1,
-    /// Counters for the three transaction calls, so tests can assert that the
-    /// `Interface` dispatched (or deliberately skipped) a transaction operation.
+    /// Counters for the three transaction calls. Tests use them to assert that
+    /// `Interface` dispatched the call or deliberately skipped it.
     begin_calls: u32 = 0,
     commit_calls: u32 = 0,
     rollback_calls: u32 = 0,
@@ -112,33 +113,34 @@ pub const MockBackend = struct {
     }
 };
 
-/// Unified, type-erased datasource interface.
-/// Usage (mirrors `ctx.SQL`):
+/// Unified, type-erased SQL datasource interface.
+/// Usage (same as `ctx.SQL`):
 ///   const user = try ctx.SQL.queryRow(User, "SELECT...", .{});
 ///   const rows = try ctx.SQL.queryRows(User, alloc, "SELECT...", .{});
 ///   try ctx.SQL.selectSlice(User, &list, "SELECT...", .{});
 pub const Interface = struct {
     ptr: *anyopaque,
     dialect: Dialect,
-    /// Optional circuit breaker guarding all backend calls. When `null`, calls
-    /// pass straight through (no trip/fail-fast). Enable via `SQL_CIRCUIT_BREAKER_ENABLE`.
+    /// Optional circuit breaker for all backend calls. When `null`, calls pass
+    /// through without tripping or fail-fast. Set `SQL_CIRCUIT_BREAKER_ENABLE` to
+    /// enable it.
     breaker: ?service.CircuitBreaker = null,
-    /// Optional metrics registry. When `null`, no datasource metrics are emitted.
-    /// Wired from `container.metricz` via `wireDatasource` / `Context.init`.
+    /// Optional metrics registry. When `null`, the handle emits no datasource
+    /// metrics. `wireDatasource` and `Context.init` fill it from `container.metricz`.
     metricz: ?*root.metricz = null,
-    /// Set once this handle opened a transaction with `begin`, and cleared when
-    /// `commit` or `rollback` closes it. Each request holds its own copy of the
-    /// handle, so the flag says "this request owns the open transaction".
+    /// Set when this handle opens a transaction with `begin`. Cleared when
+    /// `commit` or `rollback` closes it. Each request has its own copy of the
+    /// handle, so the flag means this request owns the open transaction.
     tx_open: bool = false,
 
-    /// Build a handle for an app that configured no SQL backend. The dialect is
-    /// `.none`, which every method checks before it touches `ptr`, so the
+    /// Build a handle when the app configured no SQL backend. The dialect is
+    /// `.none`. Every method checks the dialect before it touches `ptr`, so the
     /// undefined pointer is never dereferenced.
     pub fn unconfigured() Interface {
         return .{ .ptr = undefined, .dialect = .none };
     }
 
-    /// Build an interface handle from a concrete backend pointer.
+    /// Build a handle from a concrete backend pointer and its dialect.
     pub fn init(ptr: anytype, dialect: Dialect, breaker: ?service.CircuitBreaker, metricz: ?*root.metricz) Interface {
         return .{
             .ptr = @ptrCast(@alignCast(ptr)),
@@ -161,11 +163,10 @@ pub const Interface = struct {
         };
     }
 
-    /// Backends whose transaction state lives on one object that every request
-    /// shares: DuckDB runs on a single connection, and DuckGres keeps its
-    /// `transaction_conn` on the shared backend. There the backend cannot tell
-    /// which request an open transaction belongs to, so only the handle that
-    /// opened it may roll it back.
+    /// Return true when transaction state lives on one object shared by all
+    /// requests. DuckDB uses one connection, and DuckGres keeps `transaction_conn`
+    /// on the shared backend. These backends cannot tell which request owns the
+    /// open transaction, so only the handle that opened it may roll it back.
     fn sharesTransactionState(d: Dialect) bool {
         return switch (d) {
             .duckdb, .duckgres => true,
@@ -185,7 +186,7 @@ pub const Interface = struct {
         }
     }
 
-    /// Single typed row. `null` when the query matches no rows.
+    /// Return one typed row, or `null` when the query matches no rows.
     pub fn queryRow(self: *Interface, ctx: *root.Context, comptime Type: type, comptime stmt: []const u8, args: anytype) !?Type {
         if (self.breaker) |*b| {
             b.before() catch return error.CircuitOpen;
@@ -249,7 +250,7 @@ pub const Interface = struct {
         return r;
     }
 
-    /// Multiple typed rows, owned by the connection allocator.
+    /// Return all typed rows in a caller-owned slice.
     pub fn queryRows(self: *Interface, ctx: *root.Context, comptime Type: type, comptime stmt: []const u8, args: anytype) ![]Type {
         if (self.breaker) |*b| {
             b.before() catch return error.CircuitOpen;
@@ -313,7 +314,7 @@ pub const Interface = struct {
         return r;
     }
 
-    /// Single typed row with a request context (tracing / metrics).
+    /// Return one typed row and pass the request context for tracing and metrics.
     pub fn queryRowContext(self: *Interface, ctx: *root.Context, comptime Type: type, comptime stmt: []const u8, args: anytype) !?Type {
         if (self.breaker) |*b| {
             b.before() catch return error.CircuitOpen;
@@ -377,7 +378,7 @@ pub const Interface = struct {
         return r;
     }
 
-    /// Multiple typed rows with a request context.
+    /// Return all typed rows and pass the request context for tracing and metrics.
     pub fn queryRowsContext(self: *Interface, ctx: *root.Context, comptime Type: type, comptime stmt: []const u8, args: anytype) ![]Type {
         if (self.breaker) |*b| {
             b.before() catch return error.CircuitOpen;
@@ -441,7 +442,7 @@ pub const Interface = struct {
         return r;
     }
 
-    /// Append typed rows into `list`. Returns the number of rows appended.
+    /// Append typed rows to `list` and return the number of rows appended.
     pub fn selectSlice(self: *Interface, ctx: *root.Context, comptime Type: type, list: *std.array_list.Managed(Type), comptime stmt: []const u8, args: anytype) !i64 {
         if (self.breaker) |*b| {
             b.before() catch return error.CircuitOpen;
@@ -512,7 +513,8 @@ pub const Interface = struct {
         return r;
     }
 
-    /// Execute a write statement (INSERT/UPDATE/DELETE). Returns the last insert id.
+    /// Execute a write statement (INSERT, UPDATE, or DELETE). Return the last
+    /// insert ID.
     pub fn exec(self: *Interface, ctx: *root.Context, comptime stmt: []const u8, args: anytype) !i64 {
         if (self.breaker) |*b| {
             b.before() catch return error.CircuitOpen;
@@ -569,11 +571,10 @@ pub const Interface = struct {
         return r;
     }
 
-    /// Last inserted row id (after an INSERT).
-    /// Panics on an unconfigured handle (`Dialect.none`): this accessor cannot
-    /// return an error, and a preceding `exec` on the same handle already failed
-    /// with `error.SQLNotConfigured`, so reaching here means reading the result
-    /// of a statement that never ran.
+    /// Return the last inserted row ID after an INSERT. It panics on an
+    /// unconfigured handle (`Dialect.none`) because it cannot return an error.
+    /// A preceding `exec` on that handle already failed with
+    /// `error.SQLNotConfigured`.
     pub fn lastInsertRowID(self: Interface) i64 {
         return switch (self.dialect) {
             .sqlite => if (comptime build_options.sqlite) @as(*SQLite, @ptrCast(@alignCast(self.ptr))).lastInsertRowID() else unreachable,
@@ -587,8 +588,8 @@ pub const Interface = struct {
         };
     }
 
-    /// Number of rows affected by the last write statement. Panics on an
-    /// unconfigured handle for the same reason as `lastInsertRowID`.
+    /// Return the number of rows affected by the last write statement. It panics
+    /// on an unconfigured handle for the same reason as `lastInsertRowID`.
     pub fn rowsAffected(self: Interface) usize {
         return switch (self.dialect) {
             .sqlite => if (comptime build_options.sqlite) @as(*SQLite, @ptrCast(@alignCast(self.ptr))).rowsAffected() else unreachable,
@@ -602,8 +603,8 @@ pub const Interface = struct {
         };
     }
 
-    /// Begin a transaction on the underlying backend. On success this handle is
-    /// marked as the owner of the transaction.
+    /// Begin a transaction on the backend. On success, this handle becomes the
+    /// transaction owner.
     pub fn begin(self: *Interface) !void {
         switch (self.dialect) {
             .sqlite => if (comptime build_options.sqlite) try @as(*SQLite, @ptrCast(@alignCast(self.ptr))).begin() else unreachable,
@@ -618,7 +619,7 @@ pub const Interface = struct {
         self.tx_open = true;
     }
 
-    /// Commit the transaction this handle opened.
+    /// Commit the transaction that this handle opened.
     pub fn commit(self: *Interface) !void {
         switch (self.dialect) {
             .sqlite => if (comptime build_options.sqlite) try @as(*SQLite, @ptrCast(@alignCast(self.ptr))).commit() else unreachable,
@@ -633,20 +634,20 @@ pub const Interface = struct {
         self.tx_open = false;
     }
 
-    /// Roll back the open transaction (best-effort). Called by request teardown,
-    /// so a handler error can't leave a transaction open.
+    /// Roll back the open transaction on a best-effort basis. Request teardown
+    /// calls this, so a handler error cannot leave a transaction open.
     pub fn rollback(self: *Interface) void {
         if (sharesTransactionState(self.dialect)) {
-            // Another request may own the open transaction. Roll back only when
-            // this handle opened it; `begin` fails for everyone else meanwhile.
+            // Another request can own the open transaction. Roll back only if this
+            // handle opened it. `begin` fails for other handles in the meantime.
             if (self.tx_open) {
                 self.rollbackBackend();
             }
             return;
         }
-        // The per-request sessions (Postgres, MySQL, SQLite) track their own
-        // transaction, so their backend rollback is a no-op when none is open
-        // and safe to call unconditionally.
+        // Per-request sessions (Postgres, MySQL, SQLite) track their own
+        // transaction. Their backend rollback is a no-op when no transaction is
+        // open, so an unconditional call is safe.
         self.rollbackBackend();
     }
 
@@ -659,29 +660,28 @@ pub const Interface = struct {
             .clickhouse => @as(*root.ClickHouse, @ptrCast(@alignCast(self.ptr))).rollback(),
             .mysql => @as(*root.MySQL, @ptrCast(@alignCast(self.ptr))).rollback(),
             .duckgres => @as(*root.DuckGres, @ptrCast(@alignCast(self.ptr))).rollback(),
-            // `begin` already failed on this handle, so there is nothing to roll
-            // back and no error to report from a void function.
+            // `begin` already failed on this handle. There is nothing to roll back,
+            // and this void function cannot report an error.
             .none => {},
         }
         self.tx_open = false;
     }
 
-    /// `query` alias — single typed row.
+    /// Alias of `queryRow` that returns one typed row.
     pub fn query(self: *Interface, ctx: *root.Context, comptime Type: type, comptime stmt: []const u8, args: anytype) !?Type {
         return self.queryRow(ctx, Type, stmt, args);
     }
 
-    /// `select` alias — single typed row.
+    /// Alias of `queryRow` that returns one typed row.
     pub fn select(self: *Interface, ctx: *root.Context, comptime Type: type, comptime stmt: []const u8, args: anytype) !?Type {
         return self.queryRow(ctx, Type, stmt, args);
     }
 
-    /// Return the last upstream failure recorded by the backend, if any. Call
-    /// right after catching a `ClickHouseQueryFailed` error to read status/message
-    /// (ClickHouse is the zul-http relational backend). All other backends
-    /// (Postgres, SQLite, DuckDB, mock) return `null` — their error handling is
-    /// untouched. The backend owns the `message` buffer (freed on the next call /
-    /// `deinit`); the caller must read it, not free it.
+    /// Return the last upstream failure that the backend recorded, or `null`.
+    /// Call it right after catching `ClickHouseQueryFailed` to read the status and
+    /// message. Only ClickHouse implements this; all other backends return `null`.
+    /// The backend owns the `message` buffer and frees it on the next call or
+    /// `deinit`, so the caller must read it and must not free it.
     pub fn lastError(self: Interface) ?root.Error.DataSourceError {
         return switch (self.dialect) {
             .clickhouse => @as(*root.ClickHouse, @ptrCast(@alignCast(self.ptr))).lastError(),
@@ -689,56 +689,3 @@ pub const Interface = struct {
         };
     }
 };
-
-// test "datasource interface dispatches through the type-erased handle" {
-//     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-//     defer arena.deinit();
-//     const allocator = arena.allocator();
-
-//     // Native-free backend: exercises the dispatch without loading a real
-//     // database driver (which aborts under kcov's ptrace and blanks coverage).
-//     var mock: MockBackend =.{};
-//     const ds = Interface.init(&mock,.mock);
-
-//     var ctx_storage: root.Context = undefined;
-//     ctx_storage.allocator = allocator;
-//     const ctx = &ctx_storage;
-
-//     // exec -> execWithContext
-//     _ = try ds.exec(ctx, "INSERT INTO person (age) VALUES (?)", .{@as(i64, 42)});
-//     try std.testing.expectEqual(@as(u32, 1), mock.exec_calls);
-//     try std.testing.expectEqual(@as(i64, 1), ds.lastInsertRowID());
-
-//     const Person = struct { id: i64, age: i64 };
-
-//     // queryRow -> MockBackend.queryRow
-//     const one = try ds.queryRow(ctx, Person, "SELECT id, age FROM person WHERE id = ?", .{@as(i64, 1)});
-//     try std.testing.expectEqual(@as(u32, 1), mock.query_row_calls);
-//     try std.testing.expect(one == null);
-
-//     // select alias of queryRow.
-//     _ = try ds.select(ctx, Person, "SELECT id, age FROM person WHERE id = ?", .{@as(i64, 1)});
-//     try std.testing.expectEqual(@as(u32, 2), mock.query_row_calls);
-
-//     // query alias of queryRow.
-//     _ = try ds.query(ctx, Person, "SELECT id, age FROM person WHERE id = ?", .{@as(i64, 1)});
-//     try std.testing.expectEqual(@as(u32, 3), mock.query_row_calls);
-
-//     // queryRows -> MockBackend.queryRows (owned, freeable slice).
-//     const rows = try ds.queryRows(ctx, Person, "SELECT id, age FROM person ORDER BY id", .{});
-//     defer allocator.free(rows);
-//     try std.testing.expectEqual(@as(u32, 1), mock.query_rows_calls);
-//     try std.testing.expectEqual(@as(usize, 0), rows.len);
-
-//     // selectSlice -> MockBackend.selectSlice.
-//     var list = std.array_list.Managed(Person).init(allocator);
-//     defer list.deinit();
-//     const n = try ds.selectSlice(ctx, Person, &list, "SELECT id, age FROM person ORDER BY id", .{});
-//     try std.testing.expectEqual(@as(u32, 1), mock.select_slice_calls);
-//     try std.testing.expectEqual(@as(i64, 0), n);
-
-//     // second exec -> rowsAffected.
-//     _ = try ds.exec(ctx, "DELETE FROM person WHERE id = ?", .{@as(i64, 1)});
-//     try std.testing.expectEqual(@as(u32, 2), mock.exec_calls);
-//     try std.testing.expectEqual(@as(usize, 1), ds.rowsAffected());
-// }

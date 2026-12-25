@@ -16,8 +16,8 @@ pub fn main(init: std.process.Init) !void {
     const app = try App.new(allocator, init.io, init.environ_map);
 
     // Register a Google Cloud Storage file store. Object keys map 1:1 to GCS
-    // object names, so `/file/:name?username=` style composite keys read back
-    // exactly what was saved. Credentials come from env before startup:
+    // object names, so composite keys such as `/file/:name?username=` read the
+    // saved object back. Set these env vars before startup:
     //   GCS_BUCKET          bucket name (required)
     //   GCS_PROJECT         project id (required)
     //   GCS_CLIENT_ID       OAuth2 client id

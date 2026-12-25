@@ -2,16 +2,16 @@ const std = @import("std");
 const root = @import("../zero.zig");
 const utils = root.utils;
 
-/// In-process KV store. Zero external dependencies; safe for `zig test` (no I/O).
-/// Keys and values are copied into the store's allocator. `expire` uses a
-/// monotonic deadline (milliseconds).
+/// In-process KV store with no external dependencies. It is safe for `zig test`
+/// because it uses no I/O. Keys and values are copied into the store's allocator.
+/// `expire` uses a monotonic deadline in milliseconds.
 pub const KVMemory = struct {
     allocator: std.mem.Allocator,
     map: std.StringHashMap([]const u8),
     exp: std.StringHashMap(i128),
     mu: std.Io.Mutex,
-    // Bounds the collection so a hot `set` with unique keys can't grow it
-    // unbounded. 0 means unlimited; production callers should set it.
+    // Cap the collection so unique keys cannot grow it without bound. 0 means
+    // unlimited; production callers should set a value.
     max_entries: usize = 100_000,
 
     pub fn create(allocator: std.mem.Allocator) !*KVMemory {
@@ -31,8 +31,8 @@ pub const KVMemory = struct {
         const e = self.exp.get(key) orelse 0;
         const expired = e != 0 and utils.nowMonotonic().nanoseconds >= e;
         if (v == null or expired) {
-            // Evict eagerly so expired keys (and the values they hold) cannot
-            // accumulate forever — a cache that never reclaims is a leak.
+            // Evict on read so expired keys and values cannot accumulate. A cache
+            // that never reclaims memory leaks.
             if (self.map.fetchRemove(key)) |removed| {
                 self.allocator.free(removed.key);
                 self.allocator.free(removed.value);
@@ -50,8 +50,7 @@ pub const KVMemory = struct {
 
     pub fn set(self: *KVMemory, _: *root.Context, key: []const u8, value: []const u8) !void {
         self.mu.lockUncancelable(utils.io);
-        // Free a prior entry's duped key + value on overwrite so the old key
-        // allocation isn't leaked.
+        // Free the old duped key and value on overwrite to avoid a leak.
         if (self.map.fetchRemove(key)) |old| {
             self.allocator.free(old.key);
             self.allocator.free(old.value);
@@ -64,7 +63,7 @@ pub const KVMemory = struct {
             self.mu.unlock(utils.io);
             return error.OutOfMemory;
         };
-        // `exp` keeps its own copy of the key so the two indexes free independently.
+        // The `exp` map keeps its own key copy so the indexes free independently.
         const ek = try self.allocator.dupe(u8, key);
         if (self.exp.fetchRemove(key)) |old_exp| {
             self.allocator.free(old_exp.key);
@@ -72,16 +71,15 @@ pub const KVMemory = struct {
         self.exp.put(ek, 0) catch {
             self.allocator.free(ek);
         };
-        // Bound the collection while still holding the lock: the hashmap isn't safe
-        // against a concurrent read while we mutate it.
+        // Enforce the cap while the lock is held; the hashmap is not safe to
+        // mutate during a concurrent read.
         self.enforceCap();
         self.mu.unlock(utils.io);
     }
 
-    /// Evict entries once `max_entries` is exceeded, freeing both indexes' keys and
-    /// the value. Called without the lock held by `set`; the single-writer lock in
-    /// `set` plus the fact that `enforceCap` only shrinks makes concurrent reads
-    /// safe (a reader may transiently see one extra entry).
+    /// Evict entries while `max_entries` is exceeded and free both keys and the
+    /// value. `set` calls this while it holds the lock; `enforceCap` only shrinks
+    /// the map, so concurrent reads are safe and can see one extra entry briefly.
     fn enforceCap(self: *KVMemory) void {
         if (self.max_entries == 0) return;
         while (self.map.count() > self.max_entries) {
@@ -100,7 +98,7 @@ pub const KVMemory = struct {
             self.allocator.free(removed.key);
             self.allocator.free(removed.value);
         }
-        // `exp` owns its own key copy; free it too so neither index leaks.
+        // `exp` owns its key copy; free it too so neither index leaks.
         if (self.exp.fetchRemove(key)) |removed| {
             self.allocator.free(removed.key);
         }
@@ -130,9 +128,9 @@ pub const KVMemory = struct {
 
     pub fn expire(self: *KVMemory, _: *root.Context, key: []const u8, ms: i64) !void {
         self.mu.lockUncancelable(utils.io);
-        // Dupe the key into the store's allocator: the caller's `key` may be a
-        // request-arena borrow that is freed after this call, and storing it raw
-        // would leave `exp` holding a dangling pointer (UAF).
+        // Dupe the key into the store allocator. The caller's `key` can point
+        // into a request arena that is freed after this call, so storing it raw
+        // would leave `exp` with a dangling pointer (use-after-free).
         const k = try self.allocator.dupe(u8, key);
         if (self.exp.fetchRemove(key)) |old| {
             self.allocator.free(old.key);
@@ -143,7 +141,7 @@ pub const KVMemory = struct {
         self.mu.unlock(utils.io);
     }
 
-    /// Frees every stored value, both indexes, and the wrapper struct.
+    /// Free every stored value, both indexes, and the wrapper struct.
     pub fn deinit(self: *KVMemory) void {
         var it = self.map.iterator();
         while (it.next()) |kv| {
@@ -151,7 +149,7 @@ pub const KVMemory = struct {
             self.allocator.free(kv.value_ptr.*);
         }
         self.map.deinit();
-        // `set` keeps a separate duped key in `exp` so the two indexes free
+        // `set` stores a separate duped key in `exp` so the indexes free
         // independently. Free those keys too or every entry leaks at teardown.
         var exp_it = self.exp.iterator();
         while (exp_it.next()) |e| {
@@ -161,8 +159,6 @@ pub const KVMemory = struct {
         self.allocator.destroy(self);
     }
 };
-
-// ===================== Tests =====================
 
 test "KVMemory get/set/delete/exists/expire" {
     var gpa: std.heap.DebugAllocator(.{}) = .init;
@@ -185,11 +181,10 @@ test "KVMemory get/set/delete/exists/expire" {
     try std.testing.expect(!try store.exists(&ctx, "a"));
     try std.testing.expect((try store.get(&ctx, "a")) == null);
 
-    // ttl
     try store.set(&ctx, "t", "x");
     try store.expire(&ctx, "t", 1);
-    // 0.16 removed std.Thread.sleep; busy-wait on the monotonic clock until
-    // the 1ms TTL has elapsed so the expiry branch below is exercised.
+    // Zig 0.16 removed std.Thread.sleep. Busy-wait on the monotonic clock until
+    // the 1ms TTL elapses so the expiry branch below runs.
     const ttl_deadline = utils.nowMonotonic().nanoseconds + std.time.ns_per_ms * 5;
     while (utils.nowMonotonic().nanoseconds < ttl_deadline) {}
     try std.testing.expect((try store.get(&ctx, "t")) == null);

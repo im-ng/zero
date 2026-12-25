@@ -18,19 +18,19 @@ pub const Options = struct {
     root: []const u8 = "",
 };
 
-/// An uploaded file received via a `multipart/form-data` request. The `data`
-/// slice is owned by the request's arena and is valid only for the duration of
-/// the handler; copy it (e.g. into a `FileStore`) if it must outlive the request.
+/// An uploaded file from a `multipart/form-data` request. The `data` slice is
+/// owned by the request's arena and is valid only during the handler. Copy it
+/// (e.g. into a `FileStore`) if it must outlive the request.
 pub const UploadedFile = struct {
     data: []const u8,
     filename: []const u8,
     size: usize,
 };
 
-/// Unified, type-erased file store handle. Mirrors `root.KVStore` so a caller
-/// can use `get`/`create`/`delete`/`list` without knowing the backend.
-/// Returned slices from `get`/`list` are allocated with `ctx.allocator` and
-/// owned by the caller (free with `ctx.allocator.free`).
+/// Unified, type-erased file store handle. Mirrors `root.KVStore`, so a caller
+/// can use `get`, `create`, `delete` and `list` without knowing the backend.
+/// Slices returned by `get` and `list` are allocated with `ctx.allocator` and
+/// owned by the caller; free them with `ctx.allocator.free`.
 pub const FileStore = struct {
     ptr: *anyopaque,
     backend: Backend,
@@ -42,8 +42,8 @@ pub const FileStore = struct {
         };
     }
 
-    /// Frees the backend impl and the type-erased `FileStore` wrapper. The wrapper
-    /// and backend were both allocated from `container.allocator` in `build`.
+    /// Frees the backend impl and the type-erased `FileStore` wrapper. `build`
+    /// allocated both from `container.allocator`.
     pub fn deinit(self: *FileStore, allocator: std.mem.Allocator) void {
         switch (self.backend) {
             .local => @as(*local.FileStoreLocal, @ptrCast(@alignCast(self.ptr))).deinit(allocator),

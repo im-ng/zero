@@ -26,7 +26,7 @@ pub fn main(init: std.process.Init) !void {
 
     try app.run();
 
-    // Bail out if leak detected on load test
+    // Exit on leak detection after load tests.
     if (gpa.detectLeaks() > 0) {
         std.process.exit(1);
     }
@@ -133,9 +133,9 @@ fn badRequest(ctx: *Context, msg: []const u8) void {
     ctx.response.json(.{ .message = msg }, .{}) catch {};
 }
 
-/// Map a Solr upstream failure to an explicit error response. The datasource no
-/// longer logs; the status + message live on `ctx.Search.lastError()` and are
-/// surfaced here. Returns `true` when handled (response already written).
+/// Maps a Solr upstream failure to an explicit error response. The datasource
+/// does not log; status and message live on `ctx.Search.lastError()` and are
+/// surfaced here. Returns `true` when handled (the response is written).
 fn searchUpstreamError(ctx: *Context, err: anyerror) bool {
     const is_solr = err == error.SolrIndexFailed or
         err == error.SolrQueryFailed or

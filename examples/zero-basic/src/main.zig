@@ -83,7 +83,7 @@ pub fn main(init: std.process.Init) !void {
 
     try app.run();
 
-    // Bail out if leak detected on load test
+    // Bail out if a leak is detected on load test.
     if (gpa.detectLeaks() > 0) {
         std.process.exit(1);
     }
@@ -120,9 +120,9 @@ pub fn textResponse(ctx: *Context) !void {
 }
 
 // Minimal protobuf endpoint. The `protobuf` module is re-exported by `zero`
-// (`zero.protobuf`), but a tiny hand-encoded message keeps this example free of
-// generated structs.
-// TestMsg { value: string } field 1, wire type 2 (length-delimited).
+// (`zero.protobuf`), but this tiny hand-encoded message keeps the example free
+// of generated structs. `TestMsg { value: string }` is field 1, wire type 2
+// (length-delimited).
 fn protoBytes() [7]u8 {
     return [_]u8{ 0x0a, 0x05, 'h', 'e', 'l', 'l', 'o' };
 }
@@ -207,7 +207,7 @@ pub fn dbResponse(ctx: *Context) !void {
     }
 }
 
-// --- time-series (InfluxDB) ---
+// Time-series (InfluxDB).
 
 pub fn tsWrite(ctx: *Context) !void {
     if (ctx.Timeseries) |ts| {
@@ -344,8 +344,8 @@ pub fn couchbaseGet(ctx: *Context) !void {
 }
 
 /// Surface an upstream datasource failure as an explicit error response. The
-/// datasource no longer logs; status + message come from `detail` (read via the
-/// backend/interface `lastError()` accessor). Returns `true` when handled.
+/// datasource does not log, so status and message come from `detail` (read
+/// through `lastError()`). Returns `true` when handled.
 fn respondUpstreamError(ctx: *Context, detail: ?zero.Error.DataSourceError) bool {
     const d = detail orelse return false;
     ctx.response.setStatus(switch (d.status) {

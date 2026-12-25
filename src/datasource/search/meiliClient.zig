@@ -3,14 +3,13 @@ const root = @import("../../zero.zig");
 const zul = root.zul;
 const utils = root.utils;
 
-/// Self-contained Meilisearch REST client over `zul` (no external driver).
-/// Covers the subset the unified `Search` interface needs: index (upsert),
-/// search, get, delete, plus index creation. Auth uses the
-/// `Authorization: Bearer <api_key>` header. The last upstream failure is kept
-/// in atomics so the health probe can read it without a lock.
-/// This is the standalone client half of the Meilisearch backend, mirroring
-/// `cassandra.zig` / `cassandraClient.zig`. `meili.zig` wraps it into the
-/// `Search` interface.
+/// Self-contained Meilisearch REST client over `zul`, with no external driver.
+/// Covers what the unified `Search` interface needs: index (upsert), search,
+/// get, delete and index creation. Auth uses `Authorization: Bearer <api_key>`.
+/// Last upstream failures live in atomics so the health probe reads them
+/// without a lock. This is the client half of the Meilisearch backend,
+/// mirroring `cassandra.zig` / `cassandraClient.zig`; `meili.zig` wraps it into
+/// the `Search` interface.
 pub const Client = struct {
     allocator: std.mem.Allocator,
     http: zul.http.Client,
@@ -71,8 +70,8 @@ pub const Client = struct {
         }
     }
 
-    /// Create an index (best-effort). A 409/400 means it already exists, which
-    /// is treated as success so callers can create idempotently.
+    /// Create an index (best-effort). A 409 or 400 means it already exists.
+    /// Treat that as success so callers can create idempotently.
     pub fn createIndex(self: *Client, ctx: *root.Context, uid: []const u8) !void {
         self.resetLast();
         const url = try std.fmt.allocPrint(ctx.allocator, "{s}/indexes", .{self.base_url});
@@ -100,7 +99,7 @@ pub const Client = struct {
         }
     }
 
-    /// Index (upsert) a JSON document into `index`.
+    /// Upsert a JSON document into `index`.
     pub fn index(self: *Client, ctx: *root.Context, collection: []const u8, doc_json: []const u8) !void {
         self.resetLast();
         const idx = if (collection.len == 0) self.default_index else collection;
@@ -123,8 +122,8 @@ pub const Client = struct {
         }
     }
 
-    /// Search `index` for `q` and return the JSON response body, owned by
-    /// `ctx.allocator`. Caller frees.
+    /// Search `index` for `q` and return the JSON body, owned by
+    /// `ctx.allocator`. The caller frees it.
     pub fn search(self: *Client, ctx: *root.Context, collection: []const u8, q: []const u8) ![]const u8 {
         self.resetLast();
         const idx = if (collection.len == 0) self.default_index else collection;
@@ -155,7 +154,8 @@ pub const Client = struct {
         return try ctx.allocator.dupe(u8, sb.buf[0..sb.pos]);
     }
 
-    /// Fetch a document by id. Returns null on 404; errors on other failures.
+    /// Fetch a document by id. Return null on 404 and an error on other
+    /// failures.
     pub fn getDocument(self: *Client, ctx: *root.Context, collection: []const u8, id: []const u8) !?[]const u8 {
         self.resetLast();
         const idx = if (collection.len == 0) self.default_index else collection;
@@ -205,8 +205,8 @@ pub const Client = struct {
         }
     }
 
-    /// Thread-safe last-failure accessor. Returns null when the most recent
-    /// attempt succeeded (or none has been made).
+    /// Return the last failure, or null when the most recent attempt succeeded
+    /// or none has run. Thread-safe.
     pub fn lastError(self: *Client) ?root.Error.DataSourceError {
         const kind = @as(root.Error.ErrorKind, @fromBackingInt(@intCast(self.last_kind.load(.monotonic))));
         if (kind == .none) return null;

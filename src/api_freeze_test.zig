@@ -3,11 +3,11 @@ const root = @import("zero.zig");
 
 // API freeze gate for 0.5.5.
 //
-// `docs/PUBLIC_API.md` says the public surface is frozen and later breaks need
-// a deprecation window. A document cannot enforce that, so this test pins the
-// public names of the types every app touches. To add, rename or remove a
-// public name, update the matching list in the same change. The test fails
-// until you do, which turns an accidental rename into a deliberate decision.
+// `docs/PUBLIC_API.md` freezes the public surface and requires a deprecation
+// window for later breaks. This test enforces that rule by pinning the public
+// names on types that every app uses. To add, rename, or remove a public name,
+// update the matching list in the same change. The test fails until the list
+// matches, so an accidental rename becomes a deliberate decision.
 
 const frozen_context_methods = [_][]const u8{
     "any",
@@ -156,10 +156,10 @@ fn nameBefore(_: void, a: []const u8, b: []const u8) bool {
     return std.mem.lessThan(u8, a, b);
 }
 
-/// Sort a comptime list of names, so a frozen list can be written in any order.
+/// Sort a comptime list of names, so each frozen list can use any order.
 fn sorted(comptime names: anytype) [names.len][]const u8 {
     comptime {
-        // Sorting ~100 names needs more than the default comptime budget.
+        // Sorting about 100 names needs more than the default comptime budget.
         @setEvalBranchQuota(100_000);
         var out: [names.len][]const u8 = undefined;
         for (names, 0..) |name, i| {
@@ -170,8 +170,8 @@ fn sorted(comptime names: anytype) [names.len][]const u8 {
     }
 }
 
-/// Print the current public names in the shape of a frozen list, so a failed
-/// run shows exactly what to paste after an intended change.
+/// Print current public names in frozen-list form. A failed run then shows
+/// exactly what to paste after an intended change.
 fn reportNames(comptime label: []const u8, names: []const []const u8) void {
     std.debug.print("{s}: the public names are now\n", .{label});
     for (names) |name| {
@@ -183,8 +183,8 @@ fn expectFrozen(comptime label: []const u8, comptime want: anytype, comptime got
     const want_sorted = comptime sorted(want);
     const got_sorted = comptime sorted(got);
     var same = want_sorted.len == got_sorted.len;
-    // Index by the shorter length so a missing or extra name is a test failure,
-    // not a compile error on a two-list `for`.
+    // Iterate over the shorter length so a missing or extra name fails the test,
+    // not compilation of a two-list `for`.
     for (0..@min(want_sorted.len, got_sorted.len)) |i| {
         if (!std.mem.eql(u8, want_sorted[i], got_sorted[i])) {
             same = false;
@@ -205,9 +205,9 @@ test "api freeze: Context keeps its public methods and fields" {
         @typeInfo(root.Context).@"struct".field_names,
     );
 
-    // How a handle behaves when its backend is absent is part of the contract.
-    // `SQL` and `PubSub` stay plain values that fail with a `…NotConfigured`
-    // error; the raw pub/sub clients are `null`.
+    // Handle behavior without a backend is part of the contract. `SQL` and `PubSub`
+    // stay plain values and fail with `SQLNotConfigured` or `PubSubNotConfigured`.
+    // Raw pub/sub clients are `null`.
     comptime {
         std.debug.assert(@typeInfo(@FieldType(root.Context, "SQL")) == .@"struct");
         std.debug.assert(@typeInfo(@FieldType(root.Context, "PubSub")) == .@"struct");

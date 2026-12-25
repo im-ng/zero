@@ -21,7 +21,7 @@ small:
 	zig build --release=small --summary all
 	zig build bench --release=small --summary all
 
-safe: #target for sqlite based examples
+safe: # target for SQLite-based examples
 	zig build --release=safe --summary all
 
 base:

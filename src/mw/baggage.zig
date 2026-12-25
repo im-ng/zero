@@ -2,9 +2,9 @@ const std = @import("std");
 
 pub const Baggage = @This();
 
-/// Hard cap on the number of baggage members a single header may carry. Without
-/// this a hostile or buggy upstream could pin unbounded memory per request; the
-/// overflow members are silently dropped rather than stored.
+/// Hard cap on the number of baggage members one header may carry. Without it,
+/// a hostile or buggy upstream could pin unbounded memory per request. Overflow
+/// members are silently dropped, not stored.
 pub const MAX_ENTRIES: usize = 64;
 
 pub const Entry = struct {
@@ -13,9 +13,9 @@ pub const Entry = struct {
 };
 
 /// W3C Baggage (https://w3c.github.io/baggage/): a flat set of `key=value`
-/// members carried on the `baggage` header and propagated across services. We
-/// keep the parsed form so handlers can read/write members before the outbound
-/// client re-serializes them onto downstream calls.
+/// members on the `baggage` header, propagated across services. Keep the parsed
+/// form so handlers can read and write members before the outbound client
+/// re-serializes them onto downstream calls.
 allocator: std.mem.Allocator = undefined,
 entries: std.ArrayList(Entry) = .empty,
 
@@ -32,8 +32,8 @@ pub fn deinit(self: *Baggage) void {
 }
 
 /// Parse a `baggage` header value into structured members. Each member is
-/// `key=value`, optionally followed by `;property=value` metadata, which we
-/// drop. Members are comma-separated; surrounding whitespace is tolerated.
+/// `key=value`, optionally followed by `;property=value` metadata, which is
+/// dropped. Members are comma-separated; surrounding whitespace is tolerated.
 pub fn parse(allocator: std.mem.Allocator, header: []const u8) Baggage {
     var b = Baggage.init(allocator);
     var it = std.mem.splitScalar(u8, header, ',');
@@ -81,9 +81,9 @@ pub fn set(self: *Baggage, key: []const u8, value: []const u8) !void {
     });
 }
 
-/// Serialize back into a `baggage` header value, writing into `buf`. Returns the
-/// slice of `buf` used, or `null` when it would overflow. No allocation, so the
-/// buffer must outlive the header (an arena or request-scoped scratch is fine).
+/// Serialize back into a `baggage` header value in `buf`. Returns the used slice
+/// of `buf`, or `null` when it would overflow. It does no allocation, so the
+/// buffer must outlive the header (an arena or request scratch is fine).
 pub fn format(self: *const Baggage, buf: []u8) ?[]const u8 {
     var n: usize = 0;
     for (self.entries.items, 0..) |e, i| {
@@ -107,14 +107,12 @@ pub fn count(self: *const Baggage) usize {
     return self.entries.items.len;
 }
 
-// ===================== Tests =====================
-
 test "baggage parse, get, set, format round-trip" {
     const alloc = std.testing.allocator;
     var b = Baggage.init(alloc);
     defer b.deinit();
 
-    // Comma-separated members with whitespace and dropped ;properties.
+    // Comma-separated members with whitespace and dropped `;properties`.
     var parsed = Baggage.parse(alloc, "userId=alice, tenant = acme ; ttl=60 , trace = \"x\"");
     defer parsed.deinit();
     try std.testing.expectEqual(@as(usize, 3), parsed.count());

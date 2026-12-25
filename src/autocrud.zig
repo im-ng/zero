@@ -4,10 +4,10 @@ const root = @import("zero.zig");
 const App = root.App;
 const Context = root.Context;
 
-/// Comptime identifier quoting for trusted schema names used inside the
-/// generated CRUD queries. `dq` wraps in double-quotes (Postgres/SQLite/DuckDB
-/// style), `bq` in backticks (MySQL/ClickHouse style). Untrusted identifiers
-/// should go through `datasourceInterface.quoteIdentifier` at runtime instead.
+/// Comptime identifier quoting for trusted schema names in generated CRUD
+/// queries. `dq` wraps in double quotes (Postgres, SQLite, DuckDB); `bq` wraps
+/// in backticks (MySQL, ClickHouse). For untrusted identifiers, use
+/// `datasourceInterface.quoteIdentifier` at runtime.
 fn dq(name: []const u8) []const u8 {
     return "\"" ++ name ++ "\"";
 }
@@ -17,7 +17,7 @@ fn bq(name: []const u8) []const u8 {
 }
 
 /// Options for `addRestHandlers`. `resource` is the URL segment (e.g. `"users"`
-/// registers `/users`, `/users/:id`, …). `table` defaults to `resource`
+/// registers `/users` and `/users/:id`). `table` defaults to `resource`. The
 /// primary key is `id` unless `id_field` says otherwise.
 pub const AutoCrudOptions = struct {
     resource: []const u8,
@@ -130,18 +130,17 @@ fn buildStmts(comptime T: type, comptime table: []const u8, comptime id_field: [
     };
 }
 
-// Postgres/DuckGres use `$N` placeholders; every other dialect uses `?`.
-// The `ctx.SQL` interface routes to the right backend and applies the circuit
-// breaker + datasource metrics, which the old 7-way dialect switch bypassed
+// Postgres and DuckGres use `$N` placeholders; other dialects use `?`. Route
+// through `ctx.SQL` so the circuit breaker and datasource metrics apply.
 fn useDollarPlaceholders(ctx: *Context) bool {
     return ctx.SQL.dialect == .postgres or ctx.SQL.dialect == .duckgres;
 }
 
-// Each handler comes in two comptime-instantiated variants — one for `$N`
-// placeholders (Postgres/DuckGres) and one for `?` (SQLite/DuckDB/MySQL). The
-// `ctx.SQL` interface takes `comptime stmt`, so the dialect branch must be
-// resolved at comptime. `addRestHandlers` wraps them in a runtime dispatcher
-// that picks the variant from `ctx.SQL.dialect` per request.
+// Each handler has two comptime variants: one for `$N` placeholders (Postgres,
+// DuckGres) and one for `?` (SQLite, DuckDB, MySQL). `ctx.SQL` requires a
+// comptime statement, so the dialect branch resolves at comptime.
+// `addRestHandlers` wraps them in a runtime dispatcher that picks a variant
+// from `ctx.SQL.dialect` per request.
 fn listHandler(comptime T: type, comptime st: Stmts, comptime pg: bool) *const fn (*Context) anyerror!void {
     const impl = struct {
         fn call(ctx: *Context) anyerror!void {
@@ -264,9 +263,9 @@ fn deleteHandler(comptime T: type, comptime st: Stmts, comptime id_idx: usize, c
     return &impl.call;
 }
 
-/// Registers list/get/create/update/delete REST handlers for struct `T` against
-/// the configured SQL datasource (Postgres, SQLite, DuckDB, DuckGres, or MySQL —
-/// all are generated and dispatched at runtime on `ctx.SQL.dialect`).
+/// Register list, get, create, update and delete REST handlers for struct `T`
+/// on the configured SQL datasource (Postgres, SQLite, DuckDB, DuckGres or
+/// MySQL). Handlers generate and dispatch at runtime on `ctx.SQL.dialect`.
 pub fn addRestHandlers(self: *App, comptime T: type, comptime opts: AutoCrudOptions) !void {
     const table = if (opts.table.len > 0) opts.table else opts.resource;
     const id_field = opts.id_field;
@@ -291,9 +290,9 @@ pub fn addRestHandlers(self: *App, comptime T: type, comptime opts: AutoCrudOpti
     try self.delete(base ++ "/:id", dispatcher(deleteHandler(T, st, IDX, true), deleteHandler(T, st, IDX, false)));
 }
 
-// Wraps the `$N` and `?` variants of a handler in a runtime dispatcher that
-// selects the right one from `ctx.SQL.dialect` per request. The two pointers
-// are `comptime` parameters so they are reachable from the inner `call` fn.
+// Wrap the `$N` and `?` variants in a runtime dispatcher that selects one from
+// `ctx.SQL.dialect` per request. Both pointers are comptime parameters so the
+// inner `call` can reach them.
 fn dispatcher(
     comptime pg: *const fn (*Context) anyerror!void,
     comptime q: *const fn (*Context) anyerror!void,
@@ -309,10 +308,10 @@ fn dispatcher(
 const Sample = struct { id: i64, name: []const u8, email: []const u8 };
 
 test "AutoCrud listHandler routes through ctx.SQL interface" {
-    // Before the fix the CRUD handlers switched over every dialect and called the
-    // concrete backend directly, bypassing `ctx.SQL`'s circuit breaker + metrics.
-    // Now `listHandler` goes through `ctx.SQL.queryRows`, so the type-erased
-    // interface (and its breaker) is exercised end-to-end.
+    // Before the fix, CRUD handlers switched over every dialect and called the
+    // concrete backend directly, bypassing the `ctx.SQL` circuit breaker and
+    // metrics. Today `listHandler` uses `ctx.SQL.queryRows`, so the type-erased
+    // interface and its breaker run end to end.
     const t = root.httpz.testing;
     var testing = t.init(.{});
     defer testing.deinit();
@@ -331,13 +330,10 @@ test "AutoCrud listHandler routes through ctx.SQL interface" {
     try listHandler(Sample, st, false)(&ctx);
 
     try std.testing.expect(mb.query_rows_calls > 0);
-    // `query_rows_calls` only increments inside the type-erased `MockBackend`
-    // reached through `ctx.SQL.queryRows`, proving the handler routed through the
-    // interface (which now also consults the circuit breaker) instead of a dialect
-    // switch that bypassed it.
+    // `query_rows_calls` increments only inside the `MockBackend` reached
+    // through `ctx.SQL.queryRows`. This proves the handler used the interface
+    // instead of a dialect switch that bypassed it.
 }
-
-// ===================== Tests =====================
 
 test "AutoCrud generates dialect-correct SQL" {
     const st = comptime buildStmts(Sample, "users", "id", 0);

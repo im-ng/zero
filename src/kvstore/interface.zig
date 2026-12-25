@@ -13,19 +13,18 @@ pub const Backend = enum {
 
 /// Options used when registering a store via `App.addKVStore`.
 pub const Options = struct {
-    /// Bucket name for `nats_kv`. Ignored by other backends.
+    /// Bucket name for `nats_kv`. Other backends ignore it.
     bucket: []const u8 = "",
 };
 
-/// Unified, type-erased KV store handle. Mirrors `root.Datasource` so a caller
-/// can use `get`/`set`/`delete`/`exists`/`expire` without knowing the backend.
-/// Returned slices from `get` are allocated with `ctx.allocator` and owned by
-/// the caller (free with `ctx.allocator.free`).
+/// Unified, type-erased KV store handle. Like `root.Datasource`, it lets callers
+/// use `get`/`set`/`delete`/`exists`/`expire` without knowing the backend.
+/// `get` returns slices allocated with `ctx.allocator`; the caller must free them.
 pub const KVStore = struct {
     ptr: *anyopaque,
     backend: Backend,
-    /// Optional circuit breaker guarding all backend calls. When `null`, calls
-    /// pass straight through. Enable via `CACHE_CIRCUIT_BREAKER_ENABLE`.
+    /// Optional circuit breaker for all backend calls. When `null`, calls pass
+    /// through. Enable it with `CACHE_CIRCUIT_BREAKER_ENABLE`.
     breaker: ?service.CircuitBreaker = null,
 
     pub fn init(ptr: anytype, backend: Backend, breaker: ?service.CircuitBreaker) KVStore {
@@ -36,10 +35,10 @@ pub const KVStore = struct {
         };
     }
 
-    /// Frees the backend impl and the type-erased `KVStore` wrapper. Both were
-    /// allocated from `container.allocator` in `build`. The backend's owned
-    /// resources (e.g. `KVMemory` map entries) are released by the backend deinit;
-    /// borrowed handles (`rediz.Client`, `*SQLite`, NATS `KeyValue`) are not.
+    /// Free the backend impl and the type-erased wrapper. Both come from
+    /// `container.allocator` in `build`. The backend deinit releases owned
+    /// resources (for example, `KVMemory` map entries) but not borrowed handles
+    /// (`rediz.Client`, `*SQLite`, NATS `KeyValue`).
     pub fn deinit(self: *KVStore, allocator: std.mem.Allocator) void {
         switch (self.backend) {
             .redis => @as(*redis.KVRedis, @ptrCast(@alignCast(self.ptr))).deinit(allocator),
@@ -143,15 +142,14 @@ pub const KVStore = struct {
     }
 };
 
-/// Construct a backend instance from the container's configured connections and
-/// wrap it in a type-erased `KVStore`. The returned handle is owned by the
-/// caller (typically `container.kvStores`).
+/// Build a backend from container connections and wrap it in a type-erased
+/// `KVStore`. The caller owns the returned handle (usually `container.kvStores`).
 pub fn build(container: *root.container, backend: Backend, opts: Options) !*KVStore {
     const store = try container.allocator.create(KVStore);
     errdefer container.allocator.destroy(store);
 
-    // Optional circuit breaker guarding cache operations (fails fast when the
-    // backend is unhealthy). Opt-in via CACHE_CIRCUIT_BREAKER_ENABLE.
+    // Optional circuit breaker for cache operations. It fails fast when the
+    // backend is unhealthy. Opt in with CACHE_CIRCUIT_BREAKER_ENABLE.
     const breaker: ?service.CircuitBreaker = if (container.config.getAsBool("CACHE_CIRCUIT_BREAKER_ENABLE"))
         service.CircuitBreaker.init(.{})
     else

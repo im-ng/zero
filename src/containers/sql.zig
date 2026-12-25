@@ -95,9 +95,9 @@ pub fn loadSQL(c: *Container) !void {
         return;
     }
 
-    // Supabase is a managed Postgres instance; reuse the postgres backend but
+    // Supabase is a managed Postgres instance. Reuse the postgres backend but
     // read connection params from the `SUPABASE_DB_*` namespace (with sensible
-    // defaults) so users don't have to also set the generic `DB_*` keys.
+    // defaults), so users do not also set the generic `DB_*` keys.
     const is_supabase = std.mem.eql(u8, dialect, "supabase");
     const eff_dialect = if (is_supabase) "postgres" else dialect;
 
@@ -201,7 +201,7 @@ pub fn loadSQL(c: *Container) !void {
         }
     }
 
-    // Pool size + connection/acquire timeout are configurable (defaults 10 / 10s).
+    // Pool size and connection/acquire timeout are configurable (defaults 10 / 10s).
     const pool_size: u16 = @intCast(blk: {
         const v = c.config.getAsInt("PG_POOL_SIZE") catch 0;
         break :blk if (v == 0) constants.DEFAULT_PG_POOL_SIZE else @as(u32, v);
@@ -231,7 +231,7 @@ pub fn loadSQL(c: *Container) !void {
         c.log.err(buffer);
         return err;
     };
-    // reference metricz
+    // Reference metricz.
     c.SQL.?.metricz = c.metricz;
 
     wireDatasource(c, c.SQL, .postgres);
@@ -247,8 +247,8 @@ pub fn loadSQL(c: *Container) !void {
     );
     c.log.info(buffer);
 
-    // Auto-register a SQL dependency health probe so /.well-known/health reflects
-    // DB availability without the user adding a manual check.
+    // Auto-register a SQL dependency health probe so `/.well-known/health`
+    // reflects DB availability without a manual check.
     try registerSqlHealth(c);
 }
 
@@ -256,8 +256,8 @@ pub fn loadSQLite(c: *Container) !void {
     if (comptime !build_options.sqlite) return;
 
     // `create` calls this once via loadSQL (when DB_DIALECT=sqlite) and again
-    // unconditionally below. Guarding avoids opening a second set of pooled
-    // connections and overwriting — and leaking — the first one.
+    // unconditionally below. This guard avoids opening a second set of pooled
+    // connections and overwriting, and leaking, the first one.
     if (c.SQLite != null) {
         return;
     }
@@ -355,9 +355,10 @@ pub fn loadDuckGres(c: *Container) !void {
         c.log.err(buffer);
         return;
     }
-    // DuckDB PG-wire front-ends (e.g. duckgres / PostDuck) typically require no
-    // password and accept any username/database, so these are optional and
-    // defaulted rather than hard-failing the wiring. Only host/port are required.
+    // DuckDB PG-wire front-ends (e.g. duckgres / PostDuck) typically need no
+    // password and accept any username and database, so these fields are
+    // optional and defaulted instead of hard-failing the wiring. Only host and
+    // port are required.
     const user = if (std.mem.eql(u8, c.config.get("DB_USER"), "")) "duckdb" else c.config.get("DB_USER");
     const password = c.config.get("DB_PASSWORD");
     const db = if (std.mem.eql(u8, c.config.get("DB_NAME"), "")) "main" else c.config.get("DB_NAME");
@@ -427,7 +428,7 @@ pub fn loadMySQL(c: *Container) !void {
     buffer = try c.bootstrap.alloc(u8, 512);
 
     // MySQL reuses the shared `DB_*` SQL credentials (only one SQL dialect is
-    // active per process); its TLS/pool settings use the `MYSQL_*` prefix.
+    // active per process). Its TLS and pool settings use the `MYSQL_*` prefix.
     const hostname = c.config.get("DB_HOST");
     if (std.mem.eql(u8, hostname, "") == true) {
         buffer = try std.fmt.bufPrint(buffer, "connection to mysql failed: host name is empty.", .{});

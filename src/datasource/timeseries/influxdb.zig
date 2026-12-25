@@ -14,9 +14,9 @@ pub const InfluxDB = struct {
     bucket: []const u8,
     token: []const u8,
 
-    // Last upstream failure, surfaced thread-safely via `lastError()`. The HTTP
+    // Last upstream failure, read thread-safely by `lastError()`. The HTTP
     // status and an `ErrorKind` are stored atomically (no shared heap buffer),
-    // so concurrent requests and the health probe read them without a lock or a
+    // so concurrent requests and the health probe read them without a lock or
     // use-after-free. Both reset at the start of each call.
     last_status: std.atomic.Value(u16) = std.atomic.Value(u16).init(0),
     last_kind: std.atomic.Value(u8) = std.atomic.Value(u8).init(0),
@@ -38,12 +38,10 @@ pub const InfluxDB = struct {
         return self;
     }
 
-    /// Write one line-protocol point: `measurement,tag=val field=val [ts]`.
-    /// The server's database is selected with the v3 `bucket` query param.
-    /// Write a single line-protocol point. `statement` is the full line protocol
-    /// line (`measurement,tag=val field=val [ts]`); the database is selected via
-    /// the v3 `db` query param on the native `/api/v3/write_lp`.
-    /// Mirrors `query`, which also takes a raw statement (SQL/InfluxQL).
+    /// Write one line-protocol point. `statement` is the full line protocol
+    /// line (`measurement,tag=val field=val [ts]`). The database is selected
+    /// with the v3 `db` query parameter on `/api/v3/write_lp`. Mirrors `query`,
+    /// which takes a raw statement (SQL or InfluxQL).
     pub fn write(self: *InfluxDB, ctx: *root.Context, statement: []const u8) !void {
         self.last_status.store(0, .monotonic);
         self.last_kind.store(@backingInt(root.Error.ErrorKind.none), .monotonic);
@@ -76,7 +74,7 @@ pub const InfluxDB = struct {
     }
 
     /// Run a SQL or InfluxQL statement against `/api/v3/query_sql` and return the
-    /// CSV (or JSON) response body, owned by `ctx.allocator`. Caller frees.
+    /// CSV or JSON response body. The caller owns the result via `ctx.allocator`.
     pub fn query(self: *InfluxDB, ctx: *root.Context, q: []const u8) ![]const u8 {
         self.last_status.store(0, .monotonic);
         self.last_kind.store(@backingInt(root.Error.ErrorKind.none), .monotonic);
@@ -95,9 +93,9 @@ pub const InfluxDB = struct {
         try req.header("accept", "application/json");
         try req.header("content-type", "application/json");
 
-        // `Stringify` escapes the statement, so a query containing quotes or
-        // backslashes stays valid JSON. The database is pinned via `db` so the
-        // caller need not qualify it in the statement.
+        // `Stringify` escapes the statement, so a query with quotes or
+        // backslashes stays valid JSON. `db` pins the database, so the caller
+        // need not qualify it in the statement.
         const body = try std.json.Stringify.valueAlloc(ctx.allocator, .{ .db = self.bucket, .q = q }, .{});
         defer ctx.allocator.free(body);
         req.body(body);
@@ -118,8 +116,8 @@ pub const InfluxDB = struct {
     }
 
     /// Create the named database (the v3 "bucket") if it does not exist, so
-    /// later writes/queries do not fail on a missing database. v3 exposes this
-    /// through the management endpoint `/api/v3/configure/database` (not SQL).
+    /// later writes and queries do not fail on a missing database. v3 exposes
+    /// this through the management endpoint `/api/v3/configure/database` (not SQL).
     pub fn createDatabase(self: *InfluxDB, ctx: *root.Context, name: []const u8) !void {
         self.last_status.store(0, .monotonic);
         self.last_kind.store(@backingInt(root.Error.ErrorKind.none), .monotonic);
@@ -153,9 +151,9 @@ pub const InfluxDB = struct {
     }
 
     /// Thread-safe last-failure accessor. Returns `null` when the most recent
-    /// attempt succeeded (or none has been made). `code` names the `ErrorKind`
-    /// and `status` is the last HTTP status (0 for non-HTTP). The returned
-    /// struct is a copy with no shared heap buffer, so it is safe to read.
+    /// attempt succeeded or none has run. `code` names the `ErrorKind`; `status`
+    /// is the last HTTP status (0 for non-HTTP). The returned struct is a copy
+    /// with no shared heap buffer, so it is safe to read.
     pub fn lastError(self: *InfluxDB) ?root.Error.DataSourceError {
         const kind = @as(root.Error.ErrorKind, @fromBackingInt(@intCast(self.last_kind.load(.monotonic))));
         if (kind == .none) return null;

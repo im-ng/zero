@@ -22,14 +22,13 @@ pub fn main(init: std.process.Init) !void {
 
     const app = try App.new(allocator, init.io, init.environ_map);
 
-    // propogate error up
     app.onStartup(initDb);
 
     try app.get("/", index);
 
-    // One line wires up list / get / create / update / delete for `User`, routed
-    // through ctx.SQL (dialect=duckgres) — the same relational surface as the
-    // in-process DuckDB / Postgres backends.
+    // Add list, get, create, update, and delete handlers for `User` through
+    // `ctx.SQL` (`dialect=duckgres`). It has the same relational surface as the
+    // DuckDB and Postgres backends.
     try app.addRestHandlers(User, .{ .resource = "users" });
 
     try app.run();

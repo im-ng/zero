@@ -9,10 +9,9 @@ pub fn build(b: *std.Build) void {
     const sqlite = b.option(bool, "sqlite", "Enable SQLite in-process SQL support (default on)") orelse true;
 
     const zero = b.dependency("zero", .{ .kafka = kafka, .duckdb = duckdb, .sqlite = sqlite });
-    // `protobuf` is needed only at build time for the codegen step below. At
-    // compile time the generated structs reach the codec through `zero.protobuf`
-    // (the `zero` framework re-exports it), so the example never imports the
-    // bare `protobuf` module directly in its source.
+    // `protobuf` is needed only at build time for codegen. Generated structs
+    // reach the codec through `zero.protobuf`; the source never imports the
+    // `protobuf` module directly.
     const protobuf = b.dependency("protobuf", .{});
     const protobuf_mod = @import("protobuf");
 
@@ -27,10 +26,10 @@ pub fn build(b: *std.Build) void {
 
     exe.root_module.addImport("zero", zero.module("zero"));
 
-    // Generate Zig structs from the.proto definitions under `proto/`. Run
-    // `zig build gen-proto` whenever the.proto changes. The first run downloads
-    // Google's protoc (cached in the zig global cache); pass a local binary via
-    // `.protoc = b.path("protoc")` to build fully offline.
+    // Generate Zig structs from the `.proto` definitions under `proto/`. Run
+    // `zig build gen-proto` after a `.proto` change. The first run downloads
+    // `protoc` into the global cache; pass a local binary with
+    // `.protoc = b.path("protoc")` to build offline.
     const gen_proto = b.step("gen-proto", "Generate Zig structs from .proto definitions");
     const protoc_step = protobuf_mod.RunProtocStep.create(protobuf.builder, target, .{
         .destination_directory = b.path("src/proto"),

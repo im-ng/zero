@@ -26,21 +26,21 @@ pub const BasicConfig = outbound_auth.BasicConfig;
 pub const ApiKeyConfig = outbound_auth.ApiKeyConfig;
 pub const OAuthConfig = outbound_auth.OAuthConfig;
 
-/// Per-service configuration supplied to `app.addHttpService`. Explicit values
-/// override any `SERVICE_<NAME>_*` env defaults resolved by `fromEnv`.
+/// Per-service configuration for `app.addHttpService`. Explicit values override
+/// any `SERVICE_<NAME>_*` env defaults that `fromEnv` resolves.
 pub const ServiceOptions = struct {
     auth: ?OutboundAuth = null,
     circuitBreaker: ?CircuitBreakerConfig = null,
     rateLimiter: ?RateLimiterConfig = null,
-    /// Whole-request deadline (ms) for this downstream. Covers connect, headers
-    /// and body. null (default) means no deadline. Enforced by racing the HTTP
-    /// call against a timer on the Io reactor and cancelling on expiry.
+    /// Whole-request deadline (ms) for this downstream: connect, headers, and
+    /// body. null (default) means no deadline. Enforced by racing the HTTP call
+    /// against an Io timer and cancelling on expiry.
     timeout_ms: ?u64 = null,
     /// Maximum number of additional attempts for transient failures (network
-    /// errors and 5xx). 0 (default) = no retry.
+    /// errors and 5xx). 0 (default) means no retry.
     max_retries: ?u32 = null,
-    /// Base backoff in ms between retries; the actual delay is
-    /// `retry_base_ms * attempt` (linear). 0 = no backoff.
+    /// Base backoff in ms between retries. The delay is linear:
+    /// `retry_base_ms * attempt`. 0 means no backoff.
     retry_base_ms: ?i64 = null,
 };
 
@@ -59,26 +59,26 @@ client: zul.http.Client,
 url: ?[]const u8 = undefined,
 name: []const u8 = undefined,
 
-/// Outbound auth to attach to every request (null = none).
+/// Outbound auth to attach to every request (null means none).
 auth: ?OutboundAuth = null,
-/// Circuit breaker guarding this downstream (null = disabled).
+/// Circuit breaker for this downstream (null means disabled).
 breaker: ?CircuitBreaker = null,
-/// Per-service fixed-window rate limiter (null = disabled).
+/// Per-service fixed-window rate limiter (null means disabled).
 limiter: ?RateLimiter = null,
-/// Whole-request deadline (ms) for outbound calls to this service. See ServiceOptions.
+/// Whole-request deadline (ms) for calls to this service. See `ServiceOptions`.
 timeout_ms: ?u64 = null,
-/// Max additional attempts for transient failures (network errors + 5xx).
+/// Maximum additional attempts for transient failures (network errors and 5xx).
 max_retries: ?u32 = null,
 /// Base backoff (ms) between retries; delay = base * attempt (linear).
 retry_base_ms: ?i64 = null,
 
-/// OAuth token cache (runtime, managed by `ensureOAuthToken`).
+/// Cached OAuth token (runtime, managed by `ensureOAuthToken`).
 oauth_token: ?[]const u8 = null,
 oauth_expires_at: i128 = 0,
 oauth_mutex: std.Io.Mutex = .init,
 oauth_client: ?zul.http.Client = null,
-/// Circuit breaker guarding the OAuth token endpoint (separate from the
-/// downstream breaker so a flapping IdP can't pin every outbound call).
+/// Circuit breaker for the OAuth token endpoint. It is separate from the
+/// downstream breaker so a flapping IdP cannot pin every outbound call.
 oauth_breaker: ?CircuitBreaker = null,
 
 pub fn create(
@@ -102,11 +102,10 @@ pub fn createWithConfig(
 ) !*Client {
     const c = try ct.allocator.create(Client);
 
-    // `allocator.create` returns uninitialized memory, so assign the full
-    // struct literal. This applies every field default (notably
-    // `oauth_token = null`, `oauth_client = null`, `oauth_mutex =.init`) —
-    // without this, those fields are garbage and `deinit`'s `free(token)`
-    // frees a dangling pointer and crashes at shutdown.
+    // `allocator.create` returns uninitialized memory, so assign the full struct
+    // literal to apply every default (`oauth_token = null`, `oauth_client = null`,
+    // `oauth_mutex = .init`). Otherwise those fields hold garbage and `deinit`
+    // frees a dangling token pointer and crashes at shutdown.
     c.* = .{
         .container = ct,
         .client = zul.http.Client.init(ct.io, ct.allocator),
@@ -137,8 +136,8 @@ pub fn deinit(self: *Self) void {
     self.client.deinit();
 }
 
-/// Resolve per-service auth/circuit-breaker config from `SERVICE_<NAME>_*`
-/// env keys (service name uppercased, non-alphanumeric → `_`).
+/// Resolve per-service auth and circuit-breaker config from `SERVICE_<NAME>_*`
+/// env keys. The service name is uppercased, and non-alphanumeric chars become `_`.
 pub fn fromEnv(ct: *root.container, name: []const u8) ServiceOptions {
     var opts: ServiceOptions = .{};
 
@@ -308,9 +307,8 @@ fn retryBackoffMs(self: *Self, attempt: u32) i64 {
     return @as(i64, base) * @as(i64, attempt);
 }
 
-/// Backoff before the next retry attempt. Honors a `Retry-After` hint (integer
-/// seconds) on 429/503 so we back off as the upstream asks, capped at 60s;
-/// otherwise falls back to the linear `base * attempt` backoff.
+/// Backoff before the next retry. Honor a `Retry-After` hint (integer seconds) on
+/// 429 or 503, capped at 60s; otherwise use the linear `base * attempt` backoff.
 fn retryDelayMs(self: *Self, attempt: u32, res: zul.http.Response) i64 {
     if (res.header("Retry-After")) |ra| {
         const secs = std.fmt.parseUnsigned(u64, std.mem.trim(u8, ra, " \r\n"), 10) catch 0;
@@ -341,17 +339,16 @@ pub fn get(
     );
 }
 
-/// Lightweight health probe for a downstream service. Performs a single GET to
-/// `path` and returns the HTTP status code (transport failure becomes a 0). It
-/// deliberately bypasses the circuit breaker and retry loop so a health check
-/// can never trip the breaker guarding the real traffic to that service.
+/// Lightweight health probe for a downstream. Send one GET to `path` and return
+/// the HTTP status (transport failure gives 0). It skips the circuit breaker and
+/// retry loop so a health check cannot trip the breaker for real traffic.
 pub fn ping(self: *Self, ctx: *Context, path: []const u8) !u16 {
     var url: []const u8 = undefined;
     url = try utils.combine(ctx.allocator, "{s}{s}", .{ self.url.?, path });
     defer ctx.allocator.free(url);
 
-    // Reuse the persistent client created in `createWithConfig`
-    // instead of spinning up a fresh TCP/TLS connection per ping.
+    // Reuse the persistent client from `createWithConfig` instead of opening a
+    // new TCP/TLS connection for each ping.
     var req = try self.client.allocRequest(ctx.allocator, url);
     defer req.deinit();
     req.method = .GET;
@@ -426,7 +423,7 @@ pub fn delete(
     );
 }
 
-/// Copy query params and headers from the options maps onto the outbound request.
+/// Copy query params and headers from the option maps to the outbound request.
 fn applyRequestMaps(
     req: *zul.http.Request,
     queryParams: ?std.StringHashMap([]const u8),
@@ -446,9 +443,9 @@ fn applyRequestMaps(
     }
 }
 
-// Connection-level errors that a fresh socket silently recovers from (a stale
-// idle keep-alive reset, a truncated response). These are not upstream faults
-// and must not count toward the circuit breaker — we reconnect and retry once.
+// Connection-level errors that a fresh socket recovers from: a stale idle
+// keep-alive reset or a truncated response. They are not upstream faults and
+// must not count toward the circuit breaker. Reconnect and retry once.
 fn isConnectionError(e: anyerror) bool {
     return switch (e) {
         error.WriteFailed, error.UnexpectedEof, error.ConnectionResetByPeer => true,
@@ -456,10 +453,9 @@ fn isConnectionError(e: anyerror) bool {
     };
 }
 
-/// Run `getResponse` under a whole-request deadline. The pinned zul client has
-/// no request-timeout hook, so we race the call against an Io timer and cancel
-/// the in-flight task on expiry. Cancellation propagates through std.http's
-/// cancelable points and aborts the socket read/write.
+/// Run `getResponse` under a whole-request deadline. The pinned zul client has no
+/// request-timeout hook, so race the call against an Io timer and cancel on expiry.
+/// Cancellation propagates through std.http cancelable points and aborts socket I/O.
 fn getResponseWithDeadline(
     req: *zul.http.Request,
     io: std.Io,
@@ -471,7 +467,7 @@ fn getResponseWithDeadline(
     };
     var slots: [2]Result = undefined;
     var select = std.Io.Select(Result).init(io, &slots);
-    defer select.cancelDiscard(); // cancels whichever task did not win
+    defer select.cancelDiscard(); // Cancels the task that did not win.
 
     const Fetch = struct {
         fn call(r: *zul.http.Request) anyerror!zul.http.Response {
@@ -491,9 +487,8 @@ fn getResponseWithDeadline(
     const first = try select.await();
     return switch (first) {
         .response => |res| blk: {
-            // The response can win the Select race on runtimes whose timer
-            // task is scheduled late. Enforce the deadline from the clock as
-            // well so an over-deadline response is still rejected.
+            // A late timer can let the response win the Select race. Check the
+            // clock too so an over-deadline response is still rejected.
             const elapsed_ns = std.Io.Timestamp.durationTo(
                 started,
                 std.Io.Timestamp.now(io, .awake),
@@ -517,11 +512,10 @@ fn createAndSendRequest(
     payload: ?[]const u8,
     comptime response: type,
 ) !?response {
-    // `absoluteURL` is either `self.url` (owned by `self`, never freed here) or
-    // the result of `utils.combine`, which returns an unfreeable subslice whose
-    // 256-byte backing buffer is intentionally leaked by design. We must not free
-    // either, so there is deliberately no `defer free` here: freeing `&absoluteURL`
-    // would corrupt the heap by destroying a stack-local slice header.
+    // `absoluteURL` is `self.url` (container-owned, do not free) or a newly
+    // allocated `utils.combine` result that this function frees when `path` is
+    // set. Do not free `&absoluteURL`: it is a stack-local slice header, so that
+    // corrupts the heap.
     var absoluteURL: []const u8 = self.url.?;
 
     if (path.len > 0) {
@@ -531,8 +525,6 @@ fn createAndSendRequest(
             .{ self.url.?, path },
         );
     }
-    // Free the combined URL only when we allocated it; the `self.url.?` fallthrough
-    // case points at container-owned memory and must not be freed.
     defer if (path.len > 0) ctx.allocator.free(absoluteURL);
 
     var req: zul.http.Request = undefined;
@@ -546,17 +538,15 @@ fn createAndSendRequest(
     const max_attempts = self.max_retries orelse 0;
     var conn_retry: u8 = 0;
 
-    // Reuse the persistent client created in `createWithConfig`
-    // so keep-alive sockets are reused across requests instead of opening a new
-    // TCP/TLS connection every call. A stale idle keep-alive socket that resets on
-    // the first write is handled by `req.deinit()` in the retry path below, which
-    // evicts the dead connection from this client's pool before the next attempt.
-    // `req` must be released back to the pool before the function returns.
+    // Reuse the persistent client from `createWithConfig` so keep-alive sockets
+    // are reused across requests. A stale idle socket that resets on first write
+    // is handled by `req.deinit()` in the retry path, which evicts the dead
+    // connection before the next attempt. Release `req` to the pool on return.
     defer if (req_owned) req.deinit();
 
-    // Circuit breaker: consulted once per logical request, before the retry loop,
-    // so it fails fast when already open and never gets tripped mid-flight.
-    // Transient (and auto-retried) connection errors are not counted.
+    // The circuit breaker is consulted once per logical request before the retry
+    // loop. It fails fast when open and is not tripped mid-flight. Transient
+    // connection errors that are auto-retried do not count.
     if (self.breaker) |*b| {
         b.before() catch {
             self.container.metricz.circuitOpen(.{ .name = self.name }) catch {};
@@ -574,26 +564,26 @@ fn createAndSendRequest(
 
         req.method = method;
 
-        // Propagate the inbound correlation id onto the outbound request so the
-        // call chain stays traceable across services. No-op when none is present.
+        // Propagate the inbound correlation id to the outbound request for
+        // cross-service tracing. This does nothing when none is present.
         if (ctx.request) |r| {
             if (r.header("X-Correlation-ID")) |cid| {
                 try req.header("X-Correlation-ID", cid);
             }
         }
 
-        // Propagate the active OpenTelemetry trace via W3C traceparent (continues
-        // the server span across the outbound call). No-op when OTEL is disabled.
+        // Propagate the active OpenTelemetry trace with W3C traceparent to continue
+        // the server span across the outbound call. It does nothing when OTEL is disabled.
         if (ctx.span()) |active| {
             var tp_buf: [55]u8 = undefined;
             const tp = otel.formatTraceparent(&tp_buf, otel.spanContextFromActive(ctx.allocator, active));
             try req.header("traceparent", tp);
         }
 
-        // Propagate the inbound W3C Baggage onto the downstream call so
-        // cross-service context (tenant, user, feature flags) survives the hop.
-        // Handlers may have mutated `ctx.baggage` before the call; we serialize
-        // the current members, dropping the update if it exceeds the scratch size.
+        // Propagate inbound W3C Baggage to the downstream call so cross-service
+        // context (tenant, user, feature flags) survives the hop. Handlers can
+        // mutate `ctx.baggage` before the call; serialize the current members and
+        // drop the update if it exceeds the scratch buffer.
         if (ctx.baggage) |b| {
             if (b.count() > 0) {
                 var bg_buf: [2048]u8 = undefined;
@@ -609,12 +599,12 @@ fn createAndSendRequest(
             req.body(body);
         }
 
-        // downstream rate limiter: fail fast if the per-service window is exhausted
+        // Downstream rate limiter: fail fast if the per-service window is exhausted.
         if (self.limiter) |*rl| {
             rl.before() catch return ClientError.RateLimited;
         }
 
-        // attach outbound auth (api key / basic / oauth bearer)
+        // Attach outbound auth: API key, basic auth, or OAuth bearer token.
         self.applyAuth(ctx, &req) catch |e| return switch (e) {
             error.OAuthTokenFetchFailed => ClientError.OAuthTokenFetchFailed,
             else => e,
@@ -628,14 +618,14 @@ fn createAndSendRequest(
             req.getResponse(.{});
 
         res = response_result catch |e| {
-            // A stale idle keep-alive socket resets on the first write after a
-            // quiet period. That is a connection-level blip, not an upstream
-            // fault: reconnect once and retry without counting it as a failure.
+            // A stale idle keep-alive socket can reset on the first write after a
+            // quiet period. It is a connection blip, not an upstream fault:
+            // reconnect once and retry without counting a failure.
             if (isConnectionError(e) and conn_retry < 1) {
                 conn_retry += 1;
-                // The dead socket is still sitting in this client's pool. `req.deinit()`
-                // evicts it so the next `allocRequest` on the shared `self.client`
-                // opens a fresh connection instead of reusing the same reset one.
+                // The dead socket is still in the client pool. `req.deinit()`
+                // evicts it, so the next `allocRequest` on `self.client` opens a
+                // fresh connection instead of reusing the reset one.
                 if (req_owned) {
                     req.deinit();
                     req_owned = false;
@@ -659,19 +649,17 @@ fn createAndSendRequest(
 
         switch (res.status) {
             404 => {
-                // The downstream clearly responded, so the circuit should treat
-                // it as healthy and close (a 404 is a business error, not an
-                // outage). Without this, a terminal 404 leaves the half-open
-                // trial unresolved and pins the breaker.
+                // The downstream responded, so the circuit is healthy and closes.
+                // A 404 is a business error, not an outage. Without this, a terminal
+                // 404 leaves the half-open trial unresolved and pins the breaker.
                 if (self.breaker) |*b| {
                     b.recordSuccess();
                 }
                 return ClientError.EntityNotFound;
             },
             429 => {
-                // Too Many Requests: a backpressure signal, not an outage. Retry
-                // honoring `Retry-After` so we pace ourselves to the upstream's
-                // ask instead of hammering it.
+                // 429 is a backpressure signal, not an outage. Retry and honor
+                // `Retry-After` to pace to the upstream request instead of hammering.
                 if (attempt < max_attempts) {
                     attempt += 1;
                     const backoff = self.retryDelayMs(attempt, res);
@@ -703,14 +691,14 @@ fn createAndSendRequest(
             },
         }
 
-        // OAuth token may have expired mid-flight: force a refresh and replay once.
+        // An OAuth token can expire mid-flight: force a refresh and replay once.
         // This is an auth-refresh event, not an upstream fault, so it must not
         // count against the circuit breaker.
         if (res.status == 401 and self.auth != null and self.auth.?.mode == .oauth and !replayed) {
             replayed = true;
-            // Clear the cached token under the oauth mutex so concurrent requests
-            // reading `self.oauth_token` in `ensureOAuthToken` can't dereference a
-            // token we're about to free (use-after-free,).
+            // Clear the cached token under the OAuth mutex so concurrent requests
+            // in `ensureOAuthToken` cannot dereference a token we are about to free
+            // (use-after-free).
             self.oauth_mutex.lockUncancelable(self.container.io);
             if (self.oauth_token) |old| {
                 self.container.allocator.free(old);
@@ -726,10 +714,10 @@ fn createAndSendRequest(
     }
 
     const responseTraceID = res.header("X-Correlation-ID");
-    // `traceID` is either the caller-owned buffer from `getResponseTraceIDBuffer`
-    // (which we free) or the response header slice `_id` (owned by the response
-    // and freed by `res.deinit`, so we must NOT free it). Destroying `&traceID`
-    // would corrupt the heap (it is a stack-local slice header),.
+    // `traceID` is either the response header slice `_id` (owned by the response;
+    // `res.deinit` frees it, so do not free it here) or a buffer from
+    // `getResponseTraceIDBuffer` (which this function frees). Never free
+    // `&traceID`; it is a stack-local slice header, so that corrupts the heap.
     var free_trace: bool = false;
     var traceID: []const u8 = undefined;
     if (responseTraceID) |_id| {
@@ -740,12 +728,11 @@ fn createAndSendRequest(
     }
     defer if (free_trace) ctx.allocator.free(traceID);
 
-    // Read the response body once so we can both parse it and, on failure, log a
-    // snippet for diagnosis. The default `res.json` options reject unknown fields
-    // and surface only a bare `error.MissingField`/`UnknownField` with no body
-    // context — Keycloak's JWKS response, for example, carries `x5c`/`x5t`/etc.
-    // that a caller's struct doesn't declare. Parse with `ignore_unknown_fields`
-    // and turn any failure into a clear `ResponseParseFailed` that logs the body.
+    // Read the body once for parsing and failure logs. Default `res.json` options
+    // reject unknown fields and return only a bare `MissingField` or `UnknownField`
+    // with no body context. Keycloak's JWKS response, for example, carries `x5c`
+    // and `x5t` fields that a caller struct does not declare. Parse with
+    // `ignore_unknown_fields` and return `ResponseParseFailed` with a body log.
     var body_sb = res.allocBody(ctx.allocator, .{ .max_size = 16 * 1024 * 1024 }) catch {
         return ClientError.ResponseParseFailed;
     };
@@ -772,12 +759,11 @@ fn createAndSendRequest(
         return ClientError.ResponseParseFailed;
     };
 
-    // On success we return `parsed.value`, whose slices point into the arena that
-    // `std.json.parseFromSlice` built inside `parsed`. Deinitializing `parsed`
-    // here would free that arena before the caller reads the value (use-after-free,
-    //). The arena lives in `ctx.allocator` and is reclaimed by the
-    // per-request arena at request end, so the returned value stays valid for the
-    // caller and the memory is not leaked past the request.
+    // Return `parsed.value`; its slices point into the arena that
+    // `std.json.parseFromSlice` built inside `parsed`. Do not deinit `parsed` here:
+    // that frees the arena before the caller reads the value (use-after-free).
+    // The arena lives in `ctx.allocator` and is reclaimed with the per-request
+    // arena, so the value stays valid for the caller and does not leak past request.
 
     try self.metric(
         elapsed_s,
@@ -824,23 +810,23 @@ const OAuthFetchResult = struct {
     expires_in: u64,
 };
 
-/// Fetch a fresh OAuth token from the IdP. Does NOT touch `oauth_token` and does
-/// NOT take `oauth_mutex` — the caller handles caching/locking so the mutex is
-/// never held across the network round-trip. On failure returns an
-/// error; the caller decides whether to fall back to a stale cached token.
+/// Fetch a fresh OAuth token from the IdP. This does not touch `oauth_token` and
+/// does not take `oauth_mutex`; the caller handles caching and locking so the
+/// mutex is never held across the network round-trip. On failure it returns an
+/// error, and the caller decides whether to fall back to a stale cached token.
 fn fetchOAuthToken(self: *Self) !OAuthFetchResult {
     const cfg = self.auth.?.oauth orelse return error.OAuthTokenFetchFailed;
 
-    // Circuit breaker guards the token endpoint so a flapping IdP can't pin every
-    // outbound call in a retry storm. If it's open, the caller falls back to the
-    // last cached token (possibly stale) so in-flight requests can still be tried.
+    // The circuit breaker guards the token endpoint so a flapping IdP cannot pin
+    // every outbound call in a retry storm. When open, the caller can fall back to
+    // the last cached token (possibly stale) so in-flight requests can still try.
     if (self.oauth_breaker) |*b| {
         b.before() catch return error.OAuthTokenFetchFailed;
     }
 
-    // A fresh HTTP client per token fetch. std.http's pool returns a dead idle
-    // socket without liveness checks, so a stale connection would poison every
-    // later fetch; a per-call client always opens a live connection.
+    // Use a fresh HTTP client for each token fetch. std.http's pool can return a
+    // dead idle socket without a liveness check, which would poison later fetches.
+    // A per-call client always opens a live connection.
     var token_client = zul.http.Client.init(self.container.io, self.container.allocator);
     defer token_client.deinit();
 
@@ -887,12 +873,12 @@ fn fetchOAuthToken(self: *Self) !OAuthFetchResult {
         req.body(body.items);
 
         res = req.getResponse(.{}) catch |e| {
-            // A stale idle socket resets after a quiet period: reconnect once and
-            // retry without counting it as a breaker failure (it's not an IdP fault).
+            // A stale idle socket can reset after a quiet period: reconnect once and
+            // retry without counting a breaker failure (not an IdP fault).
             if (isConnectionError(e) and token_conn_retry < 1) {
                 token_conn_retry += 1;
                 // Drop the poisoned client and open a fresh one so the retry gets a
-                // live connection instead of reusing the same reset socket.
+                // live connection instead of the same reset socket.
                 if (req_owned) {
                     req.deinit();
                     req_owned = false;
@@ -952,10 +938,9 @@ fn fetchOAuthToken(self: *Self) !OAuthFetchResult {
             .parse_numbers = true,
         },
     ) catch {
-        // The token endpoint returned a payload we can't shape into a token
-        // (e.g. an `{"error":...}` body, or a missing `access_token`). Treat
-        // that as a fetch failure so the caller gets a meaningful client error
-        // rather than an internal `MissingField`.
+        // The response did not parse as a token (for example, an `{"error":...}`
+        // body or a missing `access_token`). Treat it as a fetch failure so the
+        // caller gets a meaningful client error, not internal `MissingField`.
         if (self.oauth_breaker) |*b| {
             b.recordFailure();
         }
@@ -969,20 +954,19 @@ fn fetchOAuthToken(self: *Self) !OAuthFetchResult {
     return .{ .token = owned, .expires_in = expires_in };
 }
 
-/// Resolve a valid OAuth bearer token, caching it until slightly before expiry.
-/// Uses double-checked locking: the fast path reads a still-valid cache under
-/// the mutex and returns without any I/O, and the slow path fetches the token
-/// WITHOUT holding the mutex so concurrent outbound calls aren't blocked on the
-/// IdP round-trip. A newer token produced by a concurrent refresh
-/// is preferred over the one just fetched.
+/// Resolve a valid OAuth bearer token, cached until shortly before expiry.
+/// Uses double-checked locking: the fast path reads a valid cache under the
+/// mutex and returns without I/O; the slow path fetches the token without the
+/// mutex so concurrent calls do not block on the IdP round-trip. Prefer a newer
+/// token produced by a concurrent refresh over the one just fetched.
 fn ensureOAuthToken(self: *Self) ![]const u8 {
-    // Fast path: return a still-valid cached token. The mutex is held only long
+    // Fast path: return a still-valid cached token. Hold the mutex only long
     // enough to read the cache, never across the network.
     {
         self.oauth_mutex.lockUncancelable(self.container.io);
         const now = utils.nowMonotonic().nanoseconds;
         if (self.oauth_token) |token| {
-            // 5s skew baked into expires_at so we refresh slightly early.
+            // oauth_expires_at includes a 5s skew so this refreshes slightly early.
             if (now < self.oauth_expires_at) {
                 self.oauth_mutex.unlock(self.container.io);
                 return token;
@@ -992,8 +976,8 @@ fn ensureOAuthToken(self: *Self) ![]const u8 {
     }
 
     const fetched = self.fetchOAuthToken() catch |e| {
-        // Refresh failed: a concurrent refresh may have produced a valid token,
-        // or we may have a stale one worth reusing. Re-check under the lock.
+        // Refresh failed: a concurrent refresh may have a valid token, or a stale
+        // one is worth reusing. Re-check under the lock.
         self.oauth_mutex.lockUncancelable(self.container.io);
         defer self.oauth_mutex.unlock(self.container.io);
         if (self.oauth_token) |token| {
@@ -1006,8 +990,8 @@ fn ensureOAuthToken(self: *Self) ![]const u8 {
     self.oauth_mutex.lockUncancelable(self.container.io);
     defer self.oauth_mutex.unlock(self.container.io);
     const now3 = utils.nowMonotonic().nanoseconds;
-    // Prefer a newer token a concurrent refresh may have already stored, and free
-    // the one we just fetched to avoid leaking / use-after-free of the newer one.
+    // Prefer a newer token from a concurrent refresh. Free our fetched token to
+    // avoid a leak or a use-after-free of the newer token.
     if (self.oauth_token) |existing| {
         if (now3 < self.oauth_expires_at) {
             self.container.allocator.free(fetched.token);
@@ -1027,19 +1011,17 @@ fn getResponseTraceIDBuffer(_: *Self, allocator: std.mem.Allocator) ![]const u8 
     return try std.fmt.allocPrint(allocator, "{s:>36}", .{" "});
 }
 
-// ===================== Tests =====================
-
-// The downstream-rate-limiter test moved to client_test.zig (source file
-// above the 500-line test-split threshold); see src/tests.zig for registration.
+// The downstream rate-limiter test moved to client_test.zig because this source
+// is above the 500-line test-split threshold. See src/tests.zig for registration.
 
 test "client: isConnectionError classifies transient socket resets" {
-    // A stale idle keep-alive socket surfaces as these on the first write/read
-    // after a quiet period. They must be retried, not counted as upstream faults.
+    // A stale idle keep-alive socket surfaces as these errors on the first write
+    // or read after a quiet period. Retry them; do not count upstream faults.
     try std.testing.expect(isConnectionError(error.WriteFailed));
     try std.testing.expect(isConnectionError(error.UnexpectedEof));
     try std.testing.expect(isConnectionError(error.ConnectionResetByPeer));
 
-    // Real upstream problems (timeout, DNS) must NOT be swallowed as retries.
+    // Real upstream problems (timeout, DNS) must not be swallowed as retries.
     try std.testing.expect(!isConnectionError(error.OutOfMemory));
 }
 
@@ -1066,9 +1048,8 @@ test "client: getResponseWithDeadline times out a stalled downstream" {
     var req = try client.allocRequest(std.testing.allocator, url);
     defer req.deinit();
 
-    // The fake server stalls well past the deadline. The helper must reject the
-    // response with RequestTimeout regardless of which Select task wins on the
-    // current Io implementation.
+    // The fake server stalls far past the deadline. The helper must reject the
+    // response with RequestTimeout regardless of which Select task wins.
     const result = getResponseWithDeadline(&req, std_io, 50);
     try std.testing.expectError(error.RequestTimeout, result);
 }

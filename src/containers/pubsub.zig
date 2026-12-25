@@ -152,11 +152,11 @@ pub fn loadKafkaPubSub(c: *Container) !void {
             c.log.info("kafka subscriber mode enabled");
         },
         else => {
-            //do nothing
+            // Unknown modes need no action.
         },
     }
 
-    // build the unified PubSub dispatcher
+    // Build the unified PubSub dispatcher.
     const ps = try c.allocator.create(root.PubSub);
     ps.* = .{ .ptr = @ptrCast(@alignCast(c.Kafka)), .vtable = &root.kafka.vtable };
     c.pubSub = ps;
@@ -213,11 +213,9 @@ pub fn loadMqttPubSub(c: *Container) !void {
         return;
     }
 
-    // const protocol = c.config.getOrDefault("MQTT_PROTOCOL", "tcp");
     const username = c.config.getOrDefault("MQTT_USER", "");
     const password = c.config.getOrDefault("MQTT_PASSWORD", "");
     const clientID = c.config.getOrDefault("MQTT_CLIENT_ID_SUFFIX", "-none");
-    // const keepalive = c.config.getAsBool("MQTT_KEEP_ALIVE");
     const portAsInt = try c.config.getAsInt("MQTT_PORT");
     const qos = try c.config.getAsInt("MQTT_QOS");
     const retain = c.config.getAsBool("MQTT_RETRIEVE_RETAINED");
@@ -255,7 +253,7 @@ pub fn loadMqttPubSub(c: *Container) !void {
     buffer = try std.fmt.bufPrint(buffer, "connected to MQTT at '{s}:{d}'", .{ hostname, portAsInt });
     c.log.info(buffer);
 
-    // build the unified PubSub dispatcher
+    // Build the unified PubSub dispatcher.
     const ps = try c.allocator.create(root.PubSub);
     ps.* = .{ .ptr = @ptrCast(@alignCast(c.mqtt)), .vtable = &root.MQTT.vtable };
     c.pubSub = ps;
@@ -297,7 +295,7 @@ pub fn loadNatsPubSub(c: *Container) !void {
         return;
     };
 
-    // build the unified PubSub dispatcher
+    // Build the unified PubSub dispatcher.
     const ps = try c.allocator.create(root.PubSub);
     ps.* = .{ .ptr = @ptrCast(@alignCast(c.Nats)), .vtable = &root.nats.vtable };
     c.pubSub = ps;

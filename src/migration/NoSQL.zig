@@ -5,12 +5,11 @@ const Context = root.Context;
 const migrate = root.migrate;
 const utils = root.utils;
 
-/// Migration bookkeeping for the NoSQL interface (Cassandra today; the same
-/// `ctx.NoSQL.put`/`query` path works for any CQL/N1QL backend). A single
-/// `zero_migrations` table records every applied migration by `epoch`. CQL has
-/// no transactions, so an applied migration is simply recorded after `m.run`
-/// succeeds — partial applies are not rolled back.
-/// Create the bookkeeping table if absent. Runs once per `runMigrations()` call.
+/// Creates the `zero_migrations` table if absent. Runs once per `runMigrations()`
+/// call. Records every applied migration by `epoch` in one table (Cassandra
+/// today; the same `ctx.NoSQL.put`/`query` path works for any CQL/N1QL backend).
+/// CQL has no transactions, so an applied migration is recorded after `m.run`
+/// succeeds. Partial applies are not rolled back.
 pub fn checkAndCreateMigrationTable(ctx: *Context) !void {
     const n = ctx.NoSQL orelse return;
     try n.put(ctx, "CREATE TABLE IF NOT EXISTS zero_migrations (" ++
@@ -19,9 +18,9 @@ pub fn checkAndCreateMigrationTable(ctx: *Context) !void {
     ctx.info("nosql migration table created");
 }
 
-/// Highest applied `epoch`, or 0 when none / table empty. Parses the JSON the
-/// Cassandra client returns; the buffer and parsed tree are both freed here so
-/// nothing leaks on the request allocator.
+/// Highest applied `epoch`, or 0 when none exists. Parses the JSON that the
+/// Cassandra client returns. Frees the buffer and parsed tree, so nothing leaks on
+/// the request allocator.
 pub fn lastMigration(ctx: *Context) !i64 {
     const n = ctx.NoSQL orelse return 0;
     const raw = n.query(ctx, "SELECT epoch, execution, start_time, duration FROM zero_migrations") catch return 0;
@@ -48,7 +47,7 @@ pub fn lastMigration(ctx: *Context) !i64 {
     return max_epoch;
 }
 
-/// Record an applied migration. `epoch`/`execution`/`duration` are
+/// Records an applied migration. `epoch`, `execution`, and `duration` are
 /// framework-controlled, so interpolating them into the CQL string is safe.
 pub fn insertMigration(ctx: *Context, m: *const migrate, duration: u64) !void {
     const n = ctx.NoSQL orelse return;

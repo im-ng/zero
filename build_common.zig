@@ -3,7 +3,7 @@ const builtin = @import("builtin");
 
 const Translator = @import("translate_c").Translator;
 
-/// Build-time feature flags. All default to on so existing builds are unchanged.
+/// Build-time feature flags. Each flag defaults to on for existing builds.
 pub const Features = struct {
     kafka: bool,
     duckdb: bool,
@@ -18,9 +18,9 @@ pub const Features = struct {
     }
 };
 
-/// Every dependency module and native-library path, resolved once per build.
-/// The main zero module and the test/validation/bench modules all wire from
-/// this single set, so adding a dependency only touches this file.
+/// Dependency modules and native-library paths, resolved once per build.
+/// The main, test, validation and bench modules share this set. A new
+/// dependency changes only this file.
 pub const Deps = struct {
     build_options: *std.Build.Module,
     pg: *std.Build.Module,
@@ -54,16 +54,16 @@ pub const Deps = struct {
         build_options.addOption(bool, "duckdb", features.duckdb);
         build_options.addOption(bool, "sqlite", features.sqlite);
 
-        // OpenTelemetry declares a preferred optimize mode, so its build takes
-        // `-Drelease` instead of `-Doptimize`. Non-Debug maps to ReleaseSafe.
+        // OpenTelemetry takes `-Drelease` instead of `-Doptimize`.
+        // Non-Debug maps to ReleaseSafe.
         const opentelemetry = b.dependency("opentelemetry", .{
             .target = target,
             .release = optimize != .debug,
         });
 
-        // protobuf is also instantiated inside opentelemetry with default args;
-        // passing different args here would create a second instance of the same
-        // package, which 0.17 rejects. Keep this one native.
+        // `opentelemetry` also loads `protobuf` with default arguments.
+        // Different arguments create a second package instance, which 0.17
+        // rejects. Keep this instance native.
         const protobuf = b.dependency("protobuf", .{});
         const zf = b.dependency("zf", .{ .target = target, .optimize = optimize });
 
@@ -95,8 +95,8 @@ pub const Deps = struct {
             sqlite_mod = sqlite.module("sqlite");
         }
 
-        // System OpenSSL-backed TLS for the MongoDB/Cassandra datasources.
-        // translate-c runs on the host; the generated module gets the target.
+        // System OpenSSL provides TLS for MongoDB and Cassandra.
+        // `translate-c` runs on the host. The generated module uses the target.
         const openssl_dep = b.dependency("translate_c", .{});
         const openssl_mod = blk: {
             var t = Translator.init(openssl_dep, .{
@@ -111,8 +111,8 @@ pub const Deps = struct {
             if (builtin.os.tag == .macos) {
                 t.addIncludePath(.{ .cwd_relative = "/usr/local/opt/openssl@3/include" });
             } else {
-                // Debian/Ubuntu split opensslconf.h into a multiarch directory
-                // that translate-c does not search by default.
+                // Debian and Ubuntu put `opensslconf.h` in a multiarch
+                // directory. `translate-c` does not search it by default.
                 t.addIncludePath(.{ .cwd_relative = "/usr/include" });
                 if (multiarch_name(target)) |m| {
                     const p = std.fmt.allocPrint(b.allocator, "/usr/include/{s}", .{m}) catch "/usr/include";
@@ -122,7 +122,8 @@ pub const Deps = struct {
             break :blk t.mod;
         };
 
-        // 0.17 dropped @cImport; generate the librdkafka bindings the same way.
+        // Zig 0.17 removed `@cImport`. Generate the `librdkafka` bindings in
+        // the same way.
         const paths = rdkafkaPaths(b, features);
         var cimport_mod: ?*std.Build.Module = null;
         if (features.kafka) {
@@ -163,7 +164,7 @@ pub const Deps = struct {
     }
 };
 
-/// Apply the full, normalized import and native-library wiring to a module.
+/// Apply the normalized imports and native libraries to a module.
 pub fn wire(
     module: *std.Build.Module,
     deps: Deps,
@@ -196,9 +197,9 @@ pub fn wire(
         module.addImport("cimport", deps.cimport.?);
     }
 
-    // /usr/local/lib is where Homebrew installs native libs on macOS, and where
-    // locally built libs often live on Linux. The multiarch directory carries
-    // libssl/libcrypto on Debian/Ubuntu.
+    // Homebrew installs native libraries in `/usr/local/lib` on macOS.
+    // Locally built libraries also live there on Linux. Debian and Ubuntu put
+    // `libssl` and `libcrypto` in the multiarch directory.
     module.addLibraryPath(.{ .cwd_relative = "/usr/local/lib" });
     module.addRPath(.{ .cwd_relative = "/usr/local/lib" });
     if (builtin.os.tag != .macos) {
@@ -241,8 +242,8 @@ fn rdkafkaPaths(b: *std.Build, features: Features) struct { include: ?[]const u8
         return .{ .include = null, .lib = null };
     }
 
-    // Homebrew installs rdkafka into a versioned Cellar directory. Resolve it
-    // at configure time instead of hardcoding a version.
+    // Homebrew installs `rdkafka` in a versioned Cellar directory. Resolve it
+    // at configure time.
     var dir = std.Io.Dir.openDirAbsolute(b.graph.io, "/usr/local/Cellar/librdkafka", .{ .iterate = true }) catch {
         return .{ .include = null, .lib = null };
     };

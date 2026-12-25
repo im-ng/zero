@@ -3,7 +3,7 @@ LABEL maintainer="im-ng"
 LABEL description="Base image to run zero framework apps"
 LABEL version="1.0.0"
 
-# COPY ALPINE SPECIFIC DUCKDB LIBRARY FOR ZERO COMPILATION
+# Copy the Alpine DuckDB library that zero needs for compilation.
 COPY /libs/duckdb.h /usr/local/lib/duckdb.h
 COPY /libs/libduckdb.so /usr/local/lib/libduckdb.so
 # COPY ../../libs/libduckdb-alpine.so /usr/local/lib/libduckdb.so.1.5

@@ -7,35 +7,34 @@ const Io = std.Io;
 const client = root.client;
 const circuit_breaker = root.circuit_breaker;
 
-/// Callback for each inbound websocket frame. `frame` is valid only for the
-/// duration of the call. `userdata` is the pointer passed to `connect`.
+/// Callback for each inbound websocket frame. `frame` is valid only during the
+/// call. `userdata` is the pointer passed to `connect`.
 pub const MessageFn = *const fn (*Context, []const u8, ?*anyopaque) anyerror!void;
 
-/// Callback fired once after the handshake succeeds, used to send an initial
-/// subscribe/login frame. `userdata` is the pointer passed to `connect`.
+/// Callback called once after the handshake succeeds to send an initial
+/// subscribe or login frame. `userdata` is the pointer passed to `connect`.
 pub const OpenFn = *const fn (*Client, ?*anyopaque) anyerror!void;
 
-/// Options for `App.addWebsocketClient`. Mirrors the shape of the outbound HTTP
-/// service options (`ServiceOptions`): a name-keyed registration plus connection
-/// config, resolved outbound auth, and the app-supplied message/open handlers.
+/// Options for `App.addWebsocketClient`. It mirrors the outbound HTTP service
+/// options (`ServiceOptions`): a name-keyed registration, connection config,
+/// resolved outbound auth, and app-supplied message/open handlers.
 pub const Options = struct {
     headers: ?[]const u8 = null,
-    /// Outbound auth attached to the handshake. Resolves from `SERVICE_<NAME>_*`
-    /// env (like `addHttpService`) when left null, or set explicitly here.
+    /// Outbound auth for the handshake. It resolves from `SERVICE_<NAME>_*` env
+    /// keys (like `addHttpService`) when null, or comes from this field.
     auth: ?client.OutboundAuth = null,
-    /// Circuit breaker guarding the downstream (open = stop reconnecting).
+    /// Circuit breaker for the downstream; an open breaker stops reconnects.
     circuitBreaker: ?circuit_breaker.CircuitBreakerConfig = null,
     on_message: MessageFn,
     on_open: ?OpenFn = null,
     userdata: ?*anyopaque = null,
 };
 
-/// A long-lived outbound websocket connection. Owns its own background thread,
-/// reconnects with backoff until `stop`/`deinit` is called, and dispatches each
-/// frame to the supplied callbacks with a datasource-wired `Context` (built via
-/// `Context.initCli`, so the HTTP `response` is left undefined — coin's sinks
-/// never touch it). Outbound auth is attached to the handshake and a circuit
-/// breaker gates the (re)connection attempts.
+/// Long-lived outbound websocket connection. It owns a background thread,
+/// reconnects with backoff until `stop` or `deinit`, and sends each frame to the
+/// callbacks with a datasource-wired `Context` (from `Context.initCli`; the HTTP
+/// `response` stays undefined because coin sinks never read it). Outbound auth
+/// is attached to the handshake, and a circuit breaker gates reconnect attempts.
 pub const Client = struct {
     allocator: std.mem.Allocator,
     host: []const u8,
@@ -48,17 +47,17 @@ pub const Client = struct {
     userdata: ?*anyopaque,
     /// Resolved outbound auth, attached to the handshake as a header.
     auth: ?client.OutboundAuth = null,
-    /// Circuit breaker guarding the downstream; when open, reconnection pauses.
+    /// Circuit breaker for the downstream; when open, reconnection pauses.
     breaker: ?circuit_breaker.CircuitBreaker = null,
     shutdown: std.atomic.Value(bool),
     thread: std.Thread,
     conn: ?ws.Client,
-    /// Heap-allocated (mirrors the framework's `Context.deinit`, which frees the
-    /// struct itself); `deinit` releases it via `ctx.deinit()`.
+    /// Heap-allocated to match the framework `Context.deinit`, which frees the
+    /// struct itself. `deinit` releases it with `ctx.deinit()`.
     ctx: *Context,
 
-    /// Send a text frame to the server (e.g. a subscribe message). No-op if the
-    /// connection is not currently established.
+    /// Send a text frame to the server (for example, a subscribe message). This
+    /// does nothing when no connection is established.
     pub fn sendText(self: *Client, data: []const u8) !void {
         if (self.conn) |*c| {
             const buf = try self.allocator.dupe(u8, data);
@@ -82,9 +81,8 @@ pub const Client = struct {
         self.thread.join();
     }
 
-    /// Signal the background thread to stop, join it, and free the client plus
-    /// its datasource-wired `Context` and the duped URL parts. Safe to call
-    /// exactly once.
+    /// Signal the background thread to stop, join it, and free the client, its
+    /// datasource-wired `Context`, and the duped URL parts. Call this exactly once.
     pub fn deinit(self: *Client) void {
         self.stop();
         self.ctx.deinit();
@@ -99,8 +97,8 @@ pub const Client = struct {
     fn run(self: *Client) void {
         var backoff: u64 = 0;
         while (!self.shutdown.load(.monotonic)) {
-            // Circuit breaker gates the (re)connection attempt. When open we
-            // back off instead of hammering a downstream that is flapping.
+            // The circuit breaker gates each reconnect. When it is open, back off
+            // instead of hammering a flapping downstream.
             if (self.breaker) |*b| {
                 b.before() catch {
                     std.Io.sleep(
@@ -114,14 +112,14 @@ pub const Client = struct {
             }
 
             if (backoff > 0) {
-                // Best-effort backoff sleep; if it fails we simply retry sooner.
+                // Best-effort backoff sleep. On failure, retry sooner.
                 std.Io.sleep(self.ctx.io, std.Io.Duration.fromSeconds(@intCast(backoff)), .awake) catch {};
                 backoff = 0;
             }
 
-            // Build handshake headers: user-supplied plus resolved outbound auth.
-            // HTTP/1.1 requires CRLF line endings for the handshake, so always
-            // use `\r\n` and normalize any bare LF the caller used in `headers`.
+            // Build handshake headers: user headers plus resolved outbound auth.
+            // HTTP/1.1 requires CRLF, so always use `\r\n` and normalize bare LF
+            // in caller `headers` to `\r\n`.
             const term = "\r\n";
             var hdr = std.ArrayList(u8).empty;
             if (self.headers) |h| {
@@ -166,9 +164,9 @@ pub const Client = struct {
                 }
             }
 
-            // RFC 6455 requires a `Host` header; the websocket library does not
-            // add one, and servers like Bybit reject the handshake without it
-            // (returning a non-101 → `InvalidHandshakeResponse`). Send it always.
+            // RFC 6455 requires a `Host` header, but the websocket library does
+            // not add one. Servers such as Bybit reject the handshake without it
+            // (a non-101 response gives `InvalidHandshakeResponse`), so always send it.
             hdr.appendSlice(self.allocator, "host: ") catch return;
             hdr.appendSlice(self.allocator, self.host) catch return;
             hdr.appendSlice(self.allocator, term) catch return;
@@ -189,8 +187,8 @@ pub const Client = struct {
 
             conn.handshake(self.path, .{ .headers = headers_arg }) catch |e| {
                 conn.deinit();
-                // Surface handshake failures so a dead/unreachable endpoint is
-                // visible instead of silently retrying forever.
+                // Log handshake failures so a dead endpoint is visible instead of
+                // retrying silently forever.
                 std.log.err("websocket handshake to {s}{s} failed: {s}", .{ self.host, self.path, @errorName(e) });
                 if (self.breaker) |*b| b.recordFailure();
                 backoff = nextBackoff(backoff);
@@ -204,13 +202,13 @@ pub const Client = struct {
 
             self.conn = conn;
             if (self.on_open) |o| {
-                // A failed subscribe/login should not tear down the live connection.
+                // A failed subscribe or login must not tear down the live connection.
                 o(self, self.userdata) catch |e| std.log.warn("websocket on_open failed: {}", .{e});
             }
 
             const c = &self.conn.?;
 
-            // Best-effort read timeout; a failure here only means reads block longer.
+            // Best-effort read timeout; failure only means reads block longer.
             c.readTimeout(1000) catch {};
             while (!self.shutdown.load(.monotonic)) {
                 const maybe = c.read() catch break;
@@ -224,7 +222,7 @@ pub const Client = struct {
                     .ping => {
                         const buf = self.allocator.dupe(u8, msg.data) catch return;
                         defer self.allocator.free(buf);
-                        // Best-effort pong reply; a failure means the socket is likely gone.
+                        // Best-effort pong; failure usually means the socket is gone.
                         c.writePong(buf) catch {};
                     },
                     .pong => {},
@@ -238,7 +236,7 @@ pub const Client = struct {
             }
             self.conn = null;
 
-            // A dropped/closed connection counts as a failure for the breaker.
+            // A closed or dropped connection counts as a breaker failure.
             if (self.breaker) |*b| {
                 b.recordFailure();
             }
@@ -252,10 +250,9 @@ pub const Client = struct {
     }
 };
 
-/// Parse a `ws://`/`wss://` URL and open a background connection that reconnects
-/// until `stop`/`deinit` is called. Spawns its own thread. The returned client is
-/// owned by the caller (in the framework, by the container) and must be released
-/// with `Client.deinit`.
+/// Parse a `ws://` or `wss://` URL and open a background reconnecting connection.
+/// It spawns its own thread. The caller (the framework container in apps) owns the
+/// returned client and must call `Client.deinit`.
 pub fn connect(
     allocator: std.mem.Allocator,
     container: *root.container,

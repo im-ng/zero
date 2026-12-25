@@ -1,16 +1,16 @@
 name: Release
 
-# Build prebuilt `zero` binaries for the two supported Linux targets and publish
-# them as assets on the GitHub Release for a tag. A push to a v* tag starts the
-# workflow; a manual run takes the tag as an input. The install script
+# Build prebuilt `zero` binaries for the two supported Linux targets and attach
+# them as assets to the GitHub Release for a tag. A push to a v* tag starts the
+# workflow. A manual run takes the tag as an input. The install script
 # (docs/install.sh, served from GitHub Pages) downloads these assets.
 #
 on:
   push:
     tags:
       - "v*.*.*"
-  # Manual run: enter an existing v* tag. The workflow checks it out and
-  # attaches the release to that tag, independent of which ref triggered the run.
+  # Manual run: enter an existing v* tag. The workflow checks out that tag and
+  # attaches the release to it, regardless of the ref that triggered the run.
   workflow_dispatch:
     inputs:
       tag:
@@ -18,7 +18,7 @@ on:
         required: true
         type: string
 
-# Least privilege: jobs run read-only by default; only the release job, which
+# Least privilege: jobs run read-only by default. Only the release job, which
 # publishes assets to the GitHub Release, gets `contents: write`.
 permissions:
   contents: read
@@ -102,9 +102,9 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      # `id-token` signs the attestation with a short-lived Sigstore certificate;
-      # `attestations` stores it in the repo's attestation feed, so downloads can
-      # be verified with `gh attestation verify <artifact> -R im-ng/zero`.
+      # `id-token` signs the attestation with a short-lived Sigstore certificate.
+      # `attestations` stores it in the repo attestation feed, so users can
+      # verify downloads with `gh attestation verify <artifact> -R im-ng/zero`.
       id-token: write
       attestations: write
     steps:

@@ -28,8 +28,8 @@ pub fn main(init: std.process.Init) !void {
 
     const app = try App.new(allocator, init.io, init.environ_map);
 
-    // Run the per-dialect migrations. Only the migration whose `.dialect` matches
-    // the active DB_DIALECT is applied; the rest are skipped.
+    // Run the per-dialect migrations. The framework applies only the migration
+    // whose `.dialect` matches the active `DB_DIALECT` and skips the rest.
     try migrations.all(app);
     try app.runMigrations();
 
@@ -83,8 +83,8 @@ fn badRequest(ctx: *Context, msg: []const u8) void {
 }
 
 pub fn listUsers(ctx: *Context) !void {
-    // The shared `users` table allows NULL email; COALESCE keeps the mapped
-    // field non-null without depending on optional-column support in pg.zig.
+    // The shared `users` table allows NULL email. `COALESCE` keeps the mapped field
+    // non-null without optional-column support in `pg.zig`.
     const users = try ctx.SQL.queryRows(
         ctx,
         User,
@@ -110,8 +110,9 @@ pub fn createUser(ctx: *Context) !void {
         return;
     };
 
-    // Derive the next id in-app; works uniformly across SQLite/DuckDB/Postgres
-    // (SERIAL/AUTOINCREMENT ignored) and ClickHouse (no AUTO_INCREMENT).
+    // Derive the next ID in the app. This works on SQLite, DuckDB, and Postgres,
+    // where SERIAL and AUTOINCREMENT are ignored, and on ClickHouse, which has no
+    // AUTO_INCREMENT.
     const next = blk: {
         const row = (try ctx.SQL.queryRow(
             ctx,

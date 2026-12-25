@@ -3,38 +3,37 @@ const root = @import("../zero.zig");
 const utils = root.utils;
 const Context = root.Context;
 
-/// The path to the CPU information file.
+/// Path to the CPU information file.
 const cpu_file = "/proc/cpuinfo";
 
-/// The path to the CPU usage statistics file.
+/// Path to the CPU usage statistics file.
 const stat_file = "/proc/stat";
 
-/// The interval in nanoseconds between CPU usage updates.
+/// Delay in nanoseconds between CPU usage samples.
 const update_interval = 100 * std.time.ns_per_ms;
 
-/// Represents the CPU information.
+/// CPU information.
 pub const CpuInfo = struct {
-    /// The CPU vendor ID.
+    /// CPU vendor ID.
     vendor_id: []const u8 = "",
-    /// The CPU family.
+    /// CPU family.
     cpu_family: []const u8 = "",
-    /// The CPU model.
+    /// CPU model.
     model: []const u8 = "",
-    /// The CPU model name.
+    /// CPU model name.
     model_name: []const u8 = "",
-    /// The CPU microcode.
+    /// CPU microcode.
     microcode: []const u8 = "",
-    /// The CPU cache size.
+    /// CPU cache size.
     cache_size: []const u8 = "",
-    /// The number of CPU cores.
+    /// Number of CPU cores.
     cpu_cores: []const u8 = "",
     cpu_speed: []const u8 = "",
 };
 
-/// Retrieves the CPU information.
-/// Cross-platform: delegates to `zf.gather` so this works on macOS (sysctl)
-/// as well as Linux (/proc/cpuinfo), instead of reading /proc directly.
-/// Returns a `CpuInfo` struct containing the CPU information.
+/// Returns CPU information from `root.sysinfo.gather`.
+/// Delegates to `zf.gather`, so this works on macOS (sysctl) and Linux
+/// (/proc/cpuinfo) instead of reading /proc directly.
 pub fn info(ctx: *Context) !CpuInfo {
     var sys = root.sysinfo.gather.gather(ctx.allocator, utils.io);
     defer sys.deinit();
@@ -60,18 +59,13 @@ pub fn info(ctx: *Context) !CpuInfo {
     return cpuinfo;
 }
 
-/// Dupes `value` into `allocator`, or returns an empty slice when `value` is null.
+/// Duplicates `value` into `allocator`, or returns an empty slice when `value` is null.
 fn dupeOrEmpty(allocator: std.mem.Allocator, value: ?[]const u8) []const u8 {
     if (value) |v| return allocator.dupe(u8, v) catch "";
     return "";
 }
 
-/// Sets the value of a field in the `CpuInfo` struct.
-/// - `allocator`: The memory allocator to use for dynamic memory allocation.
-/// - `T`: The type of the field to set.
-/// - `value`: A pointer to the field to be set.
-/// - `line`: The line of text containing the field value.
-/// - `section`: The section of the line that contains the field name.
+/// Sets `value` when `line` starts with `section`. Parses the text after `:` by field type.
 fn setValue(allocator: std.mem.Allocator, comptime T: type, value: *T, line: []const u8, section: []const u8) !void {
     if (std.mem.startsWith(u8, line, section)) {
         const index = std.mem.indexOf(u8, line, ":").? + 2;
@@ -83,10 +77,8 @@ fn setValue(allocator: std.mem.Allocator, comptime T: type, value: *T, line: []c
     }
 }
 
-/// Calculates the percentage of CPU usage.
-/// This function retrieves the CPU usage statistics twice, with a delay of `update_interval` nanoseconds between the two measurements.
-/// It then calculates the percentage of CPU usage based on the difference between the two measurements.
-/// Returns the percentage of CPU usage as a `f32` value.
+/// Returns CPU usage percentage over `update_interval` nanoseconds.
+/// Takes two samples and compares them.
 pub fn percentageUsed() !f32 {
     const prev_stats = try usage();
     std.Io.sleep(utils.io, std.Io.Duration.fromNanoseconds(update_interval), .awake) catch {};
@@ -94,9 +86,8 @@ pub fn percentageUsed() !f32 {
     return calculateCpuUsage(prev_stats, curr_stats);
 }
 
-/// Retrieves the current CPU usage statistics.
-/// This function reads the CPU usage statistics from the `/proc/stat` file and returns a `CpuUsage` struct containing the values.
-/// Returns a `CpuUsage` struct with the current CPU usage statistics, or an error if the data is invalid.
+/// Reads aggregate CPU usage from `/proc/stat`.
+/// Returns `error.CpuUsageInvalidData` when the `cpu` line is absent.
 pub fn usage() !CpuUsage {
     const file = try std.Io.Dir.openFileAbsolute(utils.io, stat_file, .{});
     defer file.close(utils.io);
@@ -121,9 +112,8 @@ pub fn usage() !CpuUsage {
     return error.CpuUsageInvalidData;
 }
 
-/// Retrieves the index of the first number ocurrence.
-/// This function reads a []const u8 and returns the index of the first number ocurrence.
-/// Otherwise, returns 4 (taking "cpu " string as the default)
+/// Returns the index of the first digit in `str`.
+/// Falls back to 4 for the `cpu ` prefix.
 fn getFirstNumber(str: []const u8) usize {
     for (str, 0..) |char, i| {
         if (std.ascii.isDigit(char)) {
@@ -133,17 +123,17 @@ fn getFirstNumber(str: []const u8) usize {
     return 4;
 }
 
-/// Represents the CPU usage statistics.
+/// CPU usage statistics.
 const CpuUsage = struct {
-    /// The time spent in user mode.
+    /// Time spent in user mode.
     user: u64,
-    /// The time spent in user mode with low priority (nice).
+    /// Time spent in user mode with low priority (nice).
     nice: u64,
-    /// The time spent in system mode.
+    /// Time spent in system mode.
     system: u64,
-    /// The time spent in the idle task.
+    /// Time spent in the idle task.
     idle: u64,
-    /// The time spent waiting for I/O to complete.
+    /// Time spent waiting for I/O to complete.
     iowait: u64,
 
     fn getTotal(self: CpuUsage) u64 {
@@ -151,10 +141,7 @@ const CpuUsage = struct {
     }
 };
 
-/// Calculates the CPU usage percentage based on the provided CPU usage statistics.
-/// - `prev_stats`: The CPU usage statistics for the previous measurement.
-/// - `curr_stats`: The CPU usage statistics for the current measurement.
-/// Returns the CPU usage percentage as a `f32` value.
+/// Returns the CPU usage percentage between `prev` and `curr`.
 fn calculateCpuUsage(prev: CpuUsage, curr: CpuUsage) f32 {
     const prev_idle = prev.idle;
     const curr_idle = curr.idle;
@@ -167,8 +154,6 @@ fn calculateCpuUsage(prev: CpuUsage, curr: CpuUsage) f32 {
     const res: f32 = (1.0 - (@as(f32, @floatFromInt(idle_diff)) / @as(f32, @floatFromInt(total_diff)))) * 100.0;
     return res;
 }
-
-// ===================== Tests =====================
 
 test "getFirstNumber finds first digit" {
     try std.testing.expectEqual(@as(usize, 5), getFirstNumber("cpu  1234 5678"));

@@ -16,24 +16,20 @@ const kafkaMessage = root.kafkaMessage;
 const gql = @import("graphql.zig");
 
 pub const Context = struct {
-    // Handles come in three kinds, and the type says which:
+    // Handle fields are PascalCase because each names the backend it reaches.
+    // Methods are camelCase (`getSQL`, `getFileStore`).
     //
-    //   * Always safe to call: `SQL` and `PubSub`. When the app wired no such
-    //     backend, every call returns `error.SQLNotConfigured` or
-    //     `error.PubSubNotConfigured`.
-    //   * Null until their backend is configured: the optional stores (`KV`,
-    //     `FileStore`, ...) and the raw pub/sub clients (`MQ`, `KF`, `NATS`).
-    //     `request` is null outside an HTTP request.
-    //   * Set by the constructor that builds the context: `response`, `io`,
-    //     `params` and the rest (`init` for HTTP, `initCli` for cron, pub/sub
-    //     and CLI).
-    //
-    // Handle fields are PascalCase (`SQL`, `KV`, `FileStore`, `PubSub`) because
-    // each is named after the backend it reaches, the same way that backend's
-    // type is named. Methods are camelCase (`getSQL`, `getFileStore`).
+    // Three handle kinds:
+    // - `SQL` and `PubSub` are always safe to call. Without a configured
+    //   backend, calls return `error.SQLNotConfigured` or
+    //   `error.PubSubNotConfigured`.
+    // - Optional stores (`KV`, `FileStore`, ...) and raw pub/sub clients (`MQ`,
+    //   `KF`, `NATS`) are null until configured. `request` is null outside an
+    //   HTTP request.
+    // - `response`, `io`, `params` and related fields are set by the
+    //   constructor: `init` for HTTP, `initCli` for cron, pub/sub and CLI.
 
-    // Null outside an HTTP request (cron jobs, pub/sub message handlers, CLI).
-    // Code that reads it must guard on null instead of assuming a request.
+    // Null outside an HTTP request (cron, pub/sub handlers, CLI). Guard on null.
     request: ?*httpz.Request = null,
     response: *httpz.Response = undefined,
     allocator: std.mem.Allocator = undefined,
@@ -50,49 +46,47 @@ pub const Context = struct {
     NoSQL: ?*root.NoSQL = null,
     Graph: ?*root.Graph = null,
     provider: *root.AuthProvider = undefined,
-    /// Raw per-backend clients. `null` unless that backend is configured.
-    /// `PubSub` is the backend-independent way to publish and subscribe.
+    /// Raw per-backend clients. Null unless that backend is configured.
+    /// `PubSub` is the backend-independent handle for publish and subscribe.
     MQ: ?*root.MQTT = null,
     KF: ?*root.kafka = null,
     NATS: ?*root.nats = null,
 
     /// Unified pub/sub handle for the backend wired from `PUBSUB_BACKEND`.
-    /// Always safe to call: `publish` and `subscribe` return
-    /// `error.PubSubNotConfigured` when no backend is configured.
+    /// Always safe to call: without a backend, `publish` and `subscribe` return
+    /// `error.PubSubNotConfigured`.
     PubSub: root.PubSub = undefined,
     message: ?root.pubsubInterface.Message = null,
 
     wsMessage: ?[]const u8 = null,
-    /// Set before a websocket handler runs. Undefined in every other context.
+    /// Set before a websocket handler runs. Undefined in other contexts.
     wsClient: *root.httpz.websocket.Conn = undefined,
     action: *const fn (*root.Context) anyerror!void = undefined,
 
-    /// CLI command parameters parsed from argv (e.g. `--name John` -> "John").
-    /// Read with `cliParam`. The map is empty (never allocated) outside a CLI
-    /// command, where no flags are parsed.
+    /// CLI command parameters parsed from argv (e.g. `--name John` gives "John").
+    /// Read with `cliParam`. Outside a CLI command no flags are parsed and the
+    /// map stays empty.
     params: std.StringHashMap([]const u8) = undefined,
 
-    /// Active OpenTelemetry span for this request (set by the `tracz` middleware
-    /// before dispatch). Null when OTel is disabled (no endpoint) or outside a request.
+    /// Active OpenTelemetry span for this request, set by the `tracz`
+    /// middleware before dispatch. Null when OTel is disabled or outside a
+    /// request.
     otel_span: ?otel.ActiveSpan = null,
 
-    /// W3C Baggage parsed from the inbound `baggage` header. Handlers read and
-    /// mutate members; the outbound service client re-serializes them onto
+    /// W3C Baggage parsed from the inbound `baggage` header. Handlers can read
+    /// and modify members; the outbound service client re-serializes them on
     /// downstream calls. Null when no baggage header was present.
     baggage: ?root.baggage.Baggage = null,
 
-    /// Shared wiring used by both `init` (HTTP request) and `initCli` (CLI /
-    /// cron / pub/sub): the per-request SQL session and the optional service
-    /// handles. Keeping it in one place means the two entry points cannot
-    /// drift apart — a shared Postgres datasource here would let two
-    /// concurrent handlers share a transaction connection.
+    /// Shared wiring for `init` (HTTP) and `initCli` (CLI, cron, pub/sub): the
+    /// per-request SQL session and optional service handles. One place keeps
+    /// the two entry points from drifting apart.
     fn initHandles(c: *Context) !void {
         const container = c.container;
         if (container.SQL != null) {
-            // Postgres: hand each request its own session that borrows the
-            // shared (thread-safe) connection pool but isolates transaction_conn
-            // /lastId/rows so concurrent requests can't share a transaction or
-            // clobber each other's last-insert-id.
+            // Each request gets its own session over the shared, thread-safe
+            // connection pool. Session-local transaction, last-id and row state
+            // cannot leak between concurrent requests.
             const session = try root.SQL.createSession(c.allocator, container.SQL.?);
             c.SQL = root.Datasource.init(
                 session,
@@ -101,16 +95,14 @@ pub const Context = struct {
                 container.metricz,
             );
         } else if (container.MySQL != null) {
-            // MySQL: same per-request session model as Postgres. Each request
-            // borrows a pooled connection (pinned for transactions) so
-            // concurrent requests never share a socket or a transaction.
+            // Each request borrows a pooled connection and pins it for
+            // transactions. Concurrent requests never share a socket.
             const session = try root.MySQL.createSession(c.allocator, container.MySQL.?);
             c.SQL = root.Datasource.init(session, .mysql, container.datasource.breaker, container.metricz);
         } else if (container.SQLite != null) {
             if (comptime build_options.sqlite) {
-                // SQLite has a real connection pool now: each request borrows a
-                // connection per call, so WAL readers run alongside a writer and
-                // last-id/rows state stays isolated to this session.
+                // Each request borrows a connection per call. WAL readers can
+                // run alongside a writer, and session state stays isolated.
                 const session = try root.SQLite.createSession(c.allocator, container.SQLite.?);
                 c.SQL = root.Datasource.init(
                     session,
@@ -124,12 +116,12 @@ pub const Context = struct {
         } else if (container.DuckDB != null or container.ClickHouse != null or
             container.DuckGres != null)
         {
-            // These backends still reuse a single shared connection; the
-            // per-request session does not apply to them.
+            // These backends reuse one shared connection. Per-request sessions
+            // do not apply to them.
             c.SQL = container.datasource;
         } else {
-            // No SQL backend is wired. Give the handler a handle that fails with
-            // `error.SQLNotConfigured` instead of an undefined backend pointer.
+            // No SQL backend is wired. Return a handle that fails with
+            // `error.SQLNotConfigured`, not an undefined backend pointer.
             c.SQL = root.Datasource.unconfigured();
         }
 
@@ -151,19 +143,19 @@ pub const Context = struct {
         if (container.defaultFileStore) |fs| {
             c.FileStore = fs;
         }
-        // The container already stores the raw clients as optional pointers, so
-        // a backend that is not configured simply stays `null` on the context.
+        // The container stores raw clients as optional pointers. Unconfigured
+        // backends stay null on the context.
         c.MQ = container.mqtt;
         c.KF = container.Kafka;
         c.NATS = container.Nats;
-        // `PubSub` is a small value (backend pointer, vtable, one flag), so the
-        // context owns a copy. With no backend it holds the unconfigured handle,
-        // which fails every call with `error.PubSubNotConfigured`.
+        // `PubSub` is a small value, so the context owns a copy. With no backend
+        // it holds the unconfigured handle, which fails calls with
+        // `error.PubSubNotConfigured`.
         c.PubSub = if (container.pubSub) |ps| ps.* else root.PubSub.unconfigured();
         c.provider = container.authProvider;
     }
 
-    /// initialize context
+    /// Build a request context from an HTTP request and response.
     pub fn init(
         allocator: std.mem.Allocator,
         container: *root.container,
@@ -176,9 +168,8 @@ pub const Context = struct {
             .io = container.io,
             .request = req,
             .response = res,
-            // An HTTP request carries no CLI flags, but `cliParam` must still
-            // read a valid (empty) map. An empty map allocates nothing until a
-            // value is put into it, so nothing needs freeing at request end.
+            // An HTTP request has no CLI flags, but `cliParam` still needs a
+            // valid map. An empty map allocates nothing until an entry is added.
             .params = std.StringHashMap([]const u8).init(allocator),
         };
 
@@ -186,8 +177,8 @@ pub const Context = struct {
 
         c.otel_span = otel.currentSpan();
 
-        // Parse the inbound W3C Baggage header so handlers can read/modify
-        // members and the outbound service client re-emits them downstream.
+        // Parse the inbound W3C Baggage header. Handlers can read or modify
+        // members; the outbound service client re-emits them downstream.
         if (c.request) |r| {
             if (r.header("baggage")) |bg| {
                 c.baggage = root.baggage.Baggage.parse(allocator, bg);
@@ -197,8 +188,8 @@ pub const Context = struct {
         return c;
     }
 
-    /// Initialize a context for CLI / non-HTTP use. Derives the same datasource
-    /// handles as `init` but requires no httpz Request/Response.
+    /// Build a context for CLI, cron and pub/sub use. It derives the same
+    /// datasource handles as `init` and needs no HTTP request or response.
     pub fn initCli(allocator: std.mem.Allocator, container: *root.container) !Context {
         var c = Context{
             .allocator = allocator,
@@ -212,9 +203,8 @@ pub const Context = struct {
         return c;
     }
 
-    /// Get a parsed CLI flag value (e.g. `--name John` -> cliParam("name") == "John").
-    /// Returns `null` for a flag that was not passed, and always outside a CLI
-    /// command, where no flags are parsed.
+    /// Return a parsed CLI flag value (e.g. `--name John` gives `"John"`).
+    /// Return `null` when the flag was not passed or outside a CLI command.
     pub fn cliParam(self: *Context, name: []const u8) ?[]const u8 {
         return self.params.get(name);
     }
@@ -239,60 +229,56 @@ pub const Context = struct {
         return self.container.log;
     }
 
-    /// log debug message through context allocator
+    /// Log a debug message through the context allocator.
     pub fn debug(self: *Context, message: []const u8) void {
         self.container.log.Debug(self.allocator, message);
     }
 
-    /// log info message through context allocator
+    /// Log an info message through the context allocator.
     pub fn info(self: *Context, message: []const u8) void {
         self.container.log.Info(self.allocator, message);
     }
 
-    /// log info message of anytype through context allocator
+    /// Log a value of any type through the context allocator as info.
     pub fn any(self: *Context, message: anytype) void {
         self.container.log.Any(self.allocator, message);
     }
 
-    /// log error message through context allocator
+    /// Log an error message through the context allocator.
     pub fn err(self: *Context, message: []const u8) void {
         self.container.log.Err(self.allocator, message);
     }
 
-    /// log warn message through context allocator
+    /// Log a warning message through the context allocator.
     pub fn warn(self: *Context, message: []const u8) void {
         self.container.log.Warn(self.allocator, message);
     }
 
-    /// log fatal message through context allocator
+    /// Log a fatal message through the context allocator.
     pub fn fatal(self: *Context, message: []const u8) void {
         self.container.log.Fatal(self.allocator, message);
     }
 
-    /// Full teardown: run the request cleanup first so an open transaction is
-    /// rolled back, then release the context itself. Callers that only need to
-    /// end a request (stack-allocated contexts) use `cleanup` directly.
+    /// Full teardown: run `cleanup`, then free the context. Stack-allocated
+    /// contexts call `cleanup` only.
     pub fn deinit(self: *Context) void {
         self.cleanup();
         self.allocator.destroy(self);
     }
 
-    /// Tear down a request context. Called via `defer ctx.cleanup()` at the end of
-    /// each HTTP handler. Rolls back a transaction this request left open, so a
-    /// handler error can't leak one onto a pooled connection, and frees the W3C
-    /// baggage. On DuckDB and DuckGres, where every request shares the backend's
-    /// transaction state, only a transaction this request opened is rolled back.
-    /// The request arena is reset by httpz after the handler returns, which
-    /// frees the per-request SQL session and every arena allocation, so we must not
-    /// free those here (doing so would double-free). Replaces the old
-    /// `defer req.arena.destroy(&ctx)`, which destroyed the on-stack `ctx` value
-    /// through the arena
+    /// Tear down a request context. HTTP handlers call this via
+    /// `defer ctx.cleanup()`. Roll back a transaction left open by this request
+    /// so a handler error cannot leak it onto a pooled connection, and free W3C
+    /// baggage. On DuckDB and DuckGres, every request shares transaction state,
+    /// so roll back only a transaction this request opened. Do not free
+    /// request-arena memory here: httpz resets the arena after the handler
+    /// returns, so freeing it here would double-free.
     pub fn cleanup(self: *Context) void {
-        // An open transaction would otherwise leak its pinned pool connection:
-        // the per-request SQL session is freed when the request arena resets,
-        // so `transaction_conn` is never released and the server-side
-        // transaction stays open until it times out. For the per-request
-        // sessions `rollback` is a no-op when no transaction is active.
+        // An open transaction would leak its pinned pool connection when the
+        // request arena resets. The per-request session frees before
+        // `transaction_conn` is released, and the server-side transaction stays
+        // open until timeout. Per-request `rollback` is a no-op with no active
+        // transaction.
         const has_sql = self.container.SQL != null or self.container.MySQL != null or
             self.container.SQLite != null or self.container.DuckDB != null or
             self.container.ClickHouse != null or self.container.DuckGres != null;
@@ -305,9 +291,9 @@ pub const Context = struct {
         }
     }
 
-    /// Returns the W3C trace id of the service request. When an inbound
-    /// `traceparent` is present its 32-hex trace id is used; otherwise fall back
-    /// to the correlation id, which tracz generates in the same trace-id shape.
+    /// Return the W3C trace id of the service request. Use the inbound
+    /// `traceparent` trace id when present; otherwise fall back to the
+    /// correlation id, which tracz generates in trace-id shape.
     pub fn trace(self: *Context) ?[]const u8 {
         if (self.request) |r| {
             if (r.header("traceparent")) |tp| {
@@ -320,7 +306,7 @@ pub const Context = struct {
         return null;
     }
 
-    /// returns correlationID of the request
+    /// Return the correlation id of the request.
     pub fn getCorrelationID(self: *Context) ?[]const u8 {
         if (self.request) |r| {
             return r.headers.get("X-Correlation-ID");
@@ -328,87 +314,83 @@ pub const Context = struct {
         return null;
     }
 
-    /// Returns the active OpenTelemetry span handle for this request, or null when
-    /// OTel is disabled (no endpoint) or outside a request context.
+    /// Return the active OpenTelemetry span for this request, or null when OTel
+    /// is disabled or outside a request.
     pub fn span(self: *Context) ?otel.ActiveSpan {
         return self.otel_span;
     }
 
-    /// Start a child span parented to the active request span. Returns the span
-    /// (or null when OTel is disabled). Caller must `defer span.deinit()` and
-    /// call `ctx.endSpan(&span)` when the work completes.
+    /// Start a child span under the active request span. Returns null when OTel
+    /// is disabled. The caller must `defer span.deinit()` and call
+    /// `ctx.endSpan(&span)` when the work completes.
     pub fn startChildSpan(self: *Context, name: []const u8) !?otel.Span {
         return self.container.otel.startChildSpan(self.allocator, name, .Internal);
     }
 
-    /// End a span started via `startChildSpan` (runs processors/exporters).
+    /// End a span from `startChildSpan` and run processors and exporters.
     pub fn endSpan(self: *Context, sp: *otel.Span) void {
         self.container.otel.endSpan(sp);
     }
 
-    /// Returns the basic auth username, or `null` when the request carries no
-    /// auth header — distinct from an authenticated but empty username.
+    /// Return the basic auth username, or `null` when the request has no auth
+    /// header. An empty username is distinct from `null`.
     pub fn getUsername(self: *Context) !?[]const u8 {
         const req = self.request orelse return null;
         const header = req.header(constants.AUTH_HEADER) orelse return null;
         return try self.container.authProvider.retrieveUserName(self.allocator, header);
     }
 
-    /// Returns the parsed basic auth claims, or `null` when there is no request
-    /// or auth header. Guards instead of `.?` so a missing header is a clean
-    /// `null`, not a panic.
+    /// Return parsed basic auth claims, or `null` when there is no request or
+    /// auth header. Guard instead of `.?` so a missing header is `null`.
     pub fn getAuthClaims(self: *Context) !?jwtClaims {
         const req = self.request orelse return null;
         const header = req.header(constants.AUTH_HEADER) orelse return null;
         return try self.container.authProvider.retrieveClaims(self.allocator, header);
     }
 
-    /// Returns the api key, or `null` when the request carries no api-key header.
+    /// Return the API key, or `null` when the request has no API-key header.
     pub fn getAuthKey(self: *Context) !?[]const u8 {
         const req = self.request orelse return null;
         return req.header(constants.APIKEY_HEADER);
     }
 
-    /// returns registered http service
+    /// Return a registered HTTP service client by name.
     pub fn getService(self: *Context, svc: []const u8) ?*zeroClient {
         return self.container.services.?.get(svc);
     }
 
-    /// Look up a named KV store registered via `App.addKVStore`. The default
-    /// store (e.g. Redis when configured) is also available as `ctx.KV`.
+    /// Look up a named KV store from `App.addKVStore`. The default store is also
+    /// available as `ctx.KV`.
     pub fn getKVStore(self: *Context, name: []const u8) ?*root.KVStore {
         return self.container.kvStores.get(name);
     }
 
-    /// Look up a named file store registered via `App.addFileStore`. The default
-    /// store (the `local` backend when `FILE_STORE_ROOT` is configured) is also
-    /// available as `ctx.FileStore`.
+    /// Look up a named file store from `App.addFileStore`. The default store is
+    /// also available as `ctx.FileStore`.
     pub fn getFileStore(self: *Context, name: []const u8) ?*root.FileStore {
         return self.container.fileStores.get(name);
     }
 
-    /// Look up a named SQL datasource registered via `App.addSQL`. The default
-    /// datasource (wired from `DB_*`/`SQL_*` config) is also available as
-    /// `ctx.SQL` and under the `"default"` key.
+    /// Look up a named SQL datasource from `App.addSQL`. The default datasource
+    /// is also available as `ctx.SQL` and under the `"default"` key.
     pub fn getSQL(self: *Context, name: []const u8) ?root.Datasource {
         return self.container.sqlStores.get(name);
     }
 
-    /// Look up a named pub/sub backend registered via `App.addPubSub`. The default
-    /// backend (wired from `PUBSUB_BACKEND`) is also available as `ctx.PubSub`
-    /// and under the `"default"` key.
+    /// Look up a named pub/sub backend from `App.addPubSub`. The default backend
+    /// is also available as `ctx.PubSub` and under the `"default"` key.
     pub fn getPubSub(self: *Context, name: []const u8) ?*root.PubSub {
         return self.container.pubSubBackends.get(name);
     }
 
-    /// Returns an uploaded file from a `multipart/form-data` request, or `null`
-    /// if no field with that name was submitted. The `data` slice is valid only
-    /// for the lifetime of the request (arena-owned) — copy it to persist.
+    /// Return an uploaded file from a `multipart/form-data` request, or `null`
+    /// when no field has that name. The `data` slice is arena-owned and valid
+    /// only for the request. Copy it to persist.
     pub fn getFile(self: *Context, field: []const u8) !?root.UploadedFile {
         const form = try self.request.?.multiFormData();
         const f = form.get(field) orelse return null;
-        // Keep only the basename: a client-supplied filename like `../../etc/x`
-        // must never become a traversal key when the caller saves it to a store
+        // Keep only the basename so a client filename such as `../../etc/x`
+        // cannot become a traversal key when the caller saves it.
         const raw_name = f.filename orelse "";
         const safe_name = std.fs.path.basename(raw_name);
         return root.UploadedFile{
@@ -418,9 +400,9 @@ pub const Context = struct {
         };
     }
 
-    /// Streams a local file to the client as a download, setting
-    /// `Content-Type` (from the extension) and a `Content-Disposition`
-    /// attachment header. The file contents are allocated with `ctx.allocator`.
+    /// Stream a local file to the client as a download. Set `Content-Type` from
+    /// the extension and `Content-Disposition` to attachment. The file contents
+    /// use `ctx.allocator`.
     pub fn file(self: *Context, path: []const u8) !void {
         const fh = try std.Io.Dir.cwd().openFile(self.io, path, .{});
         defer fh.close(self.io);
@@ -444,29 +426,28 @@ pub const Context = struct {
         self.response.header("content-disposition", disp);
         self.response.setStatus(.ok);
 
-        // Write the body through the response writer (not `response.body`): the
-        // returned slice is request-arena owned and would be freed before httpz
-        // flushes `response.body` to the socket.
+        // Write the body through the response writer, not `response.body`. The
+        // slice is request-arena owned and would be freed before httpz flushes
+        // `response.body` to the socket.
         const w = self.response.writer();
         try w.writeAll(data);
     }
 
-    /// Reads a file from a named file store. The returned slice is allocated
-    /// from the request arena and is valid for the lifetime of the handler (it is
-    /// freed when the request ends) — assign it to `ctx.response.body` directly
-    /// rather than freeing it yourself.
+    /// Read a file from a named file store. The returned slice is request-arena
+    /// owned and valid until the request ends. Assign it to `ctx.response.body`
+    /// directly; do not free it.
     pub fn getFileFromStore(self: *Context, name: []const u8, key: []const u8) !?[]const u8 {
         const store = self.getFileStore(name) orelse return error.FileStoreNotFound;
         return try store.get(self, key);
     }
 
-    /// Writes `data` to a named file store under `key`.
+    /// Write `data` to a named file store under `key`.
     pub fn saveFileToStore(self: *Context, name: []const u8, key: []const u8, data: []const u8) !void {
         const store = self.getFileStore(name) orelse return error.FileStoreNotFound;
         try store.create(self, key, data);
     }
 
-    /// Deletes `key` from a named file store.
+    /// Delete `key` from a named file store.
     pub fn deleteFileFromStore(self: *Context, name: []const u8, key: []const u8) !void {
         const store = self.getFileStore(name) orelse return error.FileStoreNotFound;
         try store.delete(self, key);
@@ -500,7 +481,7 @@ pub const Context = struct {
         return "application/octet-stream";
     }
 
-    /// checks availability of the pubsub service
+    /// Return true when a pub/sub backend is configured.
     pub fn getPubSubAvailability(self: *Context) bool {
         if (self.container.pubSub == null) {
             return false;
@@ -508,19 +489,19 @@ pub const Context = struct {
         return true;
     }
 
-    /// retrieves registered pubsub client, or `error.PubSubNotConfigured` when
-    /// no pub/sub backend is configured (check `getPubSubAvailability` first).
+    /// Return the registered pub/sub client, or `error.PubSubNotConfigured`
+    /// when no backend is configured. Check `getPubSubAvailability` first.
     pub fn getPublisher(self: *Context) !*root.PubSub {
         return self.container.pubSub orelse error.PubSubNotConfigured;
     }
 
-    /// retrieves registered pub/sub subscriber client, or
-    /// `error.PubSubNotConfigured` when no pub/sub backend is configured.
+    /// Return the registered pub/sub subscriber client, or
+    /// `error.PubSubNotConfigured` when no backend is configured.
     pub fn getSubscriber(self: *Context) !*root.PubSub {
         return self.container.pubSub orelse error.PubSubNotConfigured;
     }
 
-    /// packs response in custom json to respond
+    /// Write `data` as `{ "data": ... }` JSON with status 200.
     pub fn json(self: *Context, data: anytype) !void {
         self.response.setStatus(.ok);
         try self.response.json(.{
@@ -528,8 +509,9 @@ pub const Context = struct {
         }, .{});
     }
 
-    /// Issues a 3xx redirect. Defaults to 302 Found; use redirectWith for an
-    /// explicit status (e.g..moved_permanently /.see_other /.temporary_redirect).
+    /// Issue a 3xx redirect. Defaults to 302 Found; use `redirectWith` for an
+    /// explicit status (e.g. `.moved_permanently`, `.see_other`,
+    /// `.temporary_redirect`).
     pub fn redirect(self: *Context, url: []const u8) void {
         self.redirectWith(std.http.Status.found, url);
     }
@@ -539,23 +521,24 @@ pub const Context = struct {
         self.response.header("Location", url);
     }
 
-    /// transforms incoming request json to comptime type
+    /// Parse the incoming request JSON into `T`. Returns `null` when the body is
+    /// absent. Unknown fields are ignored.
     pub fn bind(self: *Context, comptime T: type) !?T {
         const b = self.request.?.body() orelse return null;
         return try std.json.parseFromSliceLeaky(T, self.allocator, b, .{ .ignore_unknown_fields = true });
     }
 
-    /// transforms an incoming protobuf request body (application/x-protobuf) into
-    /// the comptime type `T` (a generated protobuf message exposing `decode`).
-    /// Decoding uses the per-request arena allocator, released at request end.
+    /// Decode an `application/x-protobuf` request body into `T`, a generated
+    /// protobuf message that exposes `decode`. Decoding uses the request arena,
+    /// released at request end.
     pub fn bindProto(self: *Context, comptime T: type) !?T {
         const b = self.request.?.body() orelse return null;
         var reader: std.Io.Reader = .fixed(b);
         return try T.decode(&reader, self.allocator);
     }
 
-    /// serializes `data` (a protobuf message exposing `encode`) into the response
-    /// body with `Content-Type: application/x-protobuf`.
+    /// Serialize `data` (a protobuf message that exposes `encode`) into the
+    /// response with `Content-Type: application/x-protobuf`.
     pub fn protobuf(self: *Context, data: anytype) !void {
         var w: std.Io.Writer.Allocating = .init(self.allocator);
         try data.encode(&w.writer, self.allocator);
@@ -564,19 +547,18 @@ pub const Context = struct {
         self.response.setStatus(.ok);
     }
 
-    /// writes a raw, already-serialized XML string to the response with
-    /// `Content-Type: application/xml`. The caller owns `body` (it is copied
-    /// into the response buffer immediately via the writer, so arena-backed
-    /// memory is safe to pass).
+    /// Write a serialized XML string to the response with
+    /// `Content-Type: application/xml`. The writer copies `body` immediately, so
+    /// arena-backed memory is safe to pass.
     pub fn xml(self: *Context, body: []const u8) !void {
         self.response.setStatus(.ok);
         self.response.header("content-type", "application/xml");
         try self.response.writer().writeAll(body);
     }
 
-    /// Executes a GraphQL query against the given resolver root(s) and writes a
+    /// Run a GraphQL query against the resolver roots and write a
     /// `Content-Type: application/json` `{ data, errors }` response.
-    /// `mutation_root` may be null when the operation is always a query.
+    /// `mutation_root` can be null when the operation is always a query.
     pub fn graphql(
         self: *Context,
         comptime Query: type,
@@ -587,7 +569,7 @@ pub const Context = struct {
         try gql.handle(self, Query, Mutation, query_root, mutation_root);
     }
 
-    /// returns if path param exist
+    /// Return a path parameter, or an empty string when the name is absent.
     pub fn param(self: *Context, name: []const u8) []const u8 {
         const value = self.request.?.param(name);
         if (value == null) {
@@ -599,12 +581,11 @@ pub const Context = struct {
 };
 
 /// Build a valid `httpz.Response` for non-HTTP contexts (cron jobs, pub/sub
-/// subscriber dispatch) so `Context` never carries an undefined response pointer
-///. The response accessors these contexts use — `setStatus`, `body`,
-/// `header`, `json`, `writer` — only read `status`, `body`, `headers`, and an
-/// allocating buffer; none touch the socket, so a synthetic connection with only
-/// `res_state` initialized is sufficient. The returned response (and its backing
-/// connection) is owned by `allocator` and freed when that allocator is released.
+/// dispatch) so `Context` never holds an undefined response pointer. The
+/// response accessors these contexts use (`setStatus`, `body`, `header`, `json`,
+/// `writer`) touch only `status`, `body`, `headers` and an allocating buffer;
+/// none touch the socket. A synthetic connection with only `res_state`
+/// initialized is sufficient. `allocator` owns the response and its connection.
 pub fn makeSyntheticResponse(allocator: std.mem.Allocator) !*httpz.Response {
     const conn = try allocator.create(httpz.HTTPConn);
     conn.res_state = try httpz.Response.State.init(allocator, &httpz.Config.Response{});

@@ -3,27 +3,27 @@ const root = @import("zero.zig");
 const utils = root.utils;
 
 /// Transactional outbox (opt-in). Wire it with `App.addOutbox(opts)`; the table,
-/// poller and retry pattern are shipped here.
-/// Pattern: inside a DB transaction, after your business writes, call
-/// `zero.outbox.enqueue(ctx, table, topic, payload)` to insert a message row. A
-/// background cron job (registered by `addOutbox`) periodically polls the table,
-/// publishes each pending row via the configured pub/sub backend, and marks it
-/// `sent`, retrying up to `max_attempts` times before giving up the row (it stays
-/// `pending` with an incremented attempt count so an operator can inspect it).
+/// poller, and retry pattern ship here. Pattern: inside a DB transaction, after
+/// business writes, call `zero.outbox.enqueue(ctx, table, topic, payload)` to
+/// insert a message row. A background cron job (registered by `addOutbox`)
+/// periodically polls the table, publishes each pending row via the configured
+/// pub/sub backend, and marks it `sent`. It retries up to `max_attempts` times
+/// before giving up the row; the row stays `pending` with an incremented attempt
+/// count so an operator can inspect it.
 pub const Options = struct {
     /// Outbox table name. Created lazily (CREATE TABLE IF NOT EXISTS) on first poll.
     table: []const u8 = "outbox_messages",
-    /// Cron poll cadence, in minutes (the framework scheduler is minute-resolution).
+    /// Cron poll interval in minutes (the framework scheduler has minute resolution).
     poll_interval_minutes: u64 = 1,
-    /// Max rows claimed per poll.
+    /// Maximum rows claimed per poll.
     batch_size: u32 = 100,
     /// Give up a row after this many publish attempts (it remains `pending`).
     max_attempts: u32 = 5,
-    /// Base retry backoff in ms (informational; the poll cadence drives retries).
+    /// Base retry backoff in ms (informational; the poll interval drives retries).
     base_backoff_ms: u64 = 1000,
 };
 
-/// Placeholder for positional argument `n`. Postgres/DuckGres use `$N`; every
+/// Placeholder for positional argument `n`. Postgres and DuckGres use `$N`; every
 /// other backend uses `?`. Always returns an allocator-owned slice.
 fn ph(alloc: std.mem.Allocator, dialect: root.datasourceInterface.Dialect, n: usize) ![]const u8 {
     if (dialect == .postgres or dialect == .duckgres) {
@@ -32,9 +32,10 @@ fn ph(alloc: std.mem.Allocator, dialect: root.datasourceInterface.Dialect, n: us
     return alloc.dupe(u8, "?");
 }
 
-/// Dialect-aware `CREATE TABLE IF NOT EXISTS` for the outbox. Covers the four
-/// primary SQL backends; other dialects fall back to the Postgres shape (tune
-/// for your engine — ClickHouse in particular needs a storage engine clause).
+/// Dialect-aware `CREATE TABLE IF NOT EXISTS` for the outbox. It covers the four
+/// primary SQL backends; other dialects fall back to the Postgres shape. Tune
+/// this DDL for your engine; ClickHouse in particular needs a storage engine
+/// clause.
 pub fn ddlFor(alloc: std.mem.Allocator, table: []const u8, dialect: root.datasourceInterface.Dialect) ![]const u8 {
     const id_col = switch (dialect) {
         .sqlite => "id INTEGER PRIMARY KEY AUTOINCREMENT",
@@ -92,8 +93,8 @@ const OutboxRow = struct {
     payload: []const u8,
 };
 
-/// Insert a message row. Call inside the caller's DB transaction so the business
-/// write and the outbox entry commit atomically.
+/// Insert a message row. Call it inside the caller's DB transaction so the
+/// business write and the outbox entry commit atomically.
 pub fn enqueue(ctx: *root.Context, table: []const u8, topic: []const u8, payload: []const u8) !void {
     const alloc = ctx.allocator;
     const d = ctx.SQL.dialect;
@@ -115,9 +116,9 @@ pub fn enqueue(ctx: *root.Context, table: []const u8, topic: []const u8, payload
     _ = try ctx.SQL.exec(ctx, stmt, .{ topic, payload, "pending" });
 }
 
-/// Poll pending rows, publish each, and mark the outcome. Returns the count of
-/// rows successfully published this run. Errors are swallowed per-row so one bad
-/// row doesn't stall the loop; use the per-row UPDATEs to track attempts.
+/// Poll pending rows, publish each, and record the outcome. Returns the count of
+/// rows published this run. Per-row errors are swallowed so one bad row does not
+/// stall the loop; the per-row UPDATEs track attempts.
 pub fn pollAndPublish(ctx: *root.Context, pubsub: *root.PubSub, table: []const u8, opts: Options) !u32 {
     const alloc = ctx.allocator;
     const d = ctx.SQL.dialect;
@@ -174,8 +175,8 @@ pub fn pollAndPublish(ctx: *root.Context, pubsub: *root.PubSub, table: []const u
     return sent;
 }
 
-/// Cron hook registered by `App.addOutbox`. No-op until both SQL and a pub/sub
-/// backend are configured.
+/// Cron hook registered by `App.addOutbox`. It is a no-op until both SQL and a
+/// pub/sub backend are configured.
 pub fn outboxPoll(ctx: *root.Context) !void {
     const opts = ctx.container.outbox_options orelse return;
     if (ctx.container.SQL == null and ctx.container.MySQL == null and

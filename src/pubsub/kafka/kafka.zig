@@ -84,9 +84,9 @@ pub fn create(
     c.client = client;
     c.topic = topic;
     c.kafkaMode = mode;
-    // Only advertise pub/sub as configured when we actually got a client. If
-    // `rd_kafka_new` failed (client == null) we must not set the flag, otherwise
-    // the dispatcher would route publishes to a null `client` and crash
+    // Mark pub/sub as configured only when a client exists. If `rd_kafka_new`
+    // failed (client == null), do not set the flag; otherwise the dispatcher
+    // routes publishes to a null `client` and crashes.
     c.isPubSubSet = (client != null);
 
     return c;
@@ -132,9 +132,9 @@ pub fn getTopicHandler(self: *Self, ctx: *Context, name: []const u8) !*kafkaTopi
 }
 
 pub fn destroy(self: *Self) void {
-    // Signal the consumer thread to stop FIRST, then join it. Blocking on the
-    // client (flush/destroy) before the consumer poll loop has exited would
-    // deadlock join() and hang process shutdown.
+    // Signal the consumer thread to stop first, then join it. Blocking on the
+    // client (flush/destroy) before the consumer poll loop exits would deadlock
+    // `join()` and hang process shutdown.
     self.signal.store(false, .release);
     if (self.kafkaMode == root.rdkafka.RD_KAFKA_CONSUMER) {
         self.thread.join();
@@ -142,8 +142,8 @@ pub fn destroy(self: *Self) void {
 
     self.subscriber_by_topic.deinit();
 
-    // Only producers have pending messages to flush; flushing a consumer
-    // returns "Not implemented" and is meaningless here.
+    // Only producers have pending messages to flush. Flushing a consumer returns
+    // "Not implemented" and is meaningless here.
     if (self.kafkaMode != root.rdkafka.RD_KAFKA_CONSUMER) {
         const err_code: c_int = rdkafka.rd_kafka_flush(self.client, constants.DEFAULT_KAFKA_FLUSH_MS);
         if (err_code != rdkafka.RD_KAFKA_RESP_ERR_NO_ERROR) {
@@ -159,20 +159,20 @@ pub fn destroy(self: *Self) void {
 }
 
 pub fn publish(self: *Self, ctx: *Context, topic: *kafkaTopic, key: []const u8, payload: []const u8) !void {
-    // Guard fan-in: Publish is called concurrently from HTTP handlers and cron
-    // jobs. Serialize on the shared client state via the per-client
-    // mutex (also used by the subscriber dispatch path).
+    // Serialize concurrent publishes from HTTP handlers and cron jobs on the
+    // shared client state with the per-client mutex (also used by subscriber
+    // dispatch).
     self.mu.lockUncancelable(self.container.io);
     defer self.mu.unlock(self.container.io);
 
     const message_ptr: ?*anyopaque = @constCast(payload.ptr);
     const key_ptr: ?*anyopaque = @constCast(key.ptr);
 
-    // Propagate the inbound correlation id and the active OpenTelemetry trace
-    // as Kafka record headers when present. ctx.request is only set during an
-    // HTTP request; cron/pub-sub driven publishes have no request, so guard
-    // against a null request. The traceparent continues the trace across the
-    // async boundary so the consumer can parent a span to the upstream.
+    // Propagate the inbound correlation id and active OpenTelemetry trace as
+    // Kafka record headers when present. `ctx.request` is set only during an HTTP
+    // request; cron and pub/sub driven publishes have no request, so guard against
+    // a null request. The traceparent continues the trace across the async
+    // boundary so the consumer can parent a span to the upstream trace.
     const cid = if (ctx.request) |r| r.header("X-Correlation-ID") else null;
     const tp = tracz.currentTraceparent(ctx.allocator);
     defer if (tp) |t| ctx.allocator.free(t);
@@ -240,8 +240,8 @@ pub fn publish(self: *Self, ctx: *Context, topic: *kafkaTopic, key: []const u8, 
     self.container.metricz.publisherTotal(.{ .topic = self.getTopicName(topic) }) catch |e| std.debug.print("kafka publisherTotal metric failed: {}\n", .{e});
 }
 
-/// Convenience for the unified `PubSub` interface: publish to a subject
-/// using a throwaway context (Kafka's `publish` requires a `*Context`).
+/// Convenience for the unified `PubSub` interface: publish to a subject with a
+/// throwaway context (Kafka `publish` requires a `*Context`).
 pub fn publishOnSubject(self: *Self, subject: []const u8, payload: []const u8, key: ?[]const u8) !void {
     const ca = self.prepareChildAllocator() catch |err| {
         self.container.log.any(err);
@@ -249,8 +249,8 @@ pub fn publishOnSubject(self: *Self, subject: []const u8, payload: []const u8, k
     };
     defer self.destroyChildAllocator(ca);
 
-    // A valid, non-socket response for the subscriber/handler Context:
-    // `_res` is an undefined `*httpz.Response` and a hook touching it is UB.
+    // Give the subscriber/handler Context a valid non-socket response. `_res` is
+    // an undefined `*httpz.Response`, and a hook that touches it causes UB.
     const res = root.context.makeSyntheticResponse(ca.allocator()) catch |err| {
         self.container.log.any(err);
         return;
@@ -302,17 +302,16 @@ fn destroyChildAllocator(self: *Self, ca: *arena) void {
 /// dead-lettering poison messages to `<topic>__dlq` before committing.
 fn processMessage(self: *Self, context: *Context, msg: *kafkaMessage, subscriber: kafkaSubscriber) void {
     // Continue the upstream trace across the async boundary: extract the
-    // traceparent injected at publish time and parent a consume span to it so
-    // the consumer's work shows up under the original request's trace.
+    // traceparent injected at publish time and parent a consume span to it, so
+    // consumer work appears under the original request trace.
     const tp = msg.getHeader("traceparent");
     const span = tracz.startConsumeSpan(self.container.allocator, self.container.otel, tp);
     defer tracz.endConsumeSpan(self.container.otel, span);
 
-    // transform packet to client.response using std.json.parse.
     context.message = .{ .kafka = msg };
 
-    // Retry the handler a few times; on a poison message, dead-letter it to
-    // `<topic>__dlq` before committing the offset so it isn't silently lost.
+    // Retry the handler a few times. On a poison message, dead-letter it to
+    // `<topic>__dlq` before committing the offset so it is not silently lost.
     var attempt: u32 = 0;
     const max_attempts: u32 = constants.DEFAULT_PUBSUB_MAX_ATTEMPTS;
     const backoff_ms: i64 = constants.DEFAULT_PUBSUB_BACKOFF_MS;
@@ -340,11 +339,11 @@ fn processMessage(self: *Self, context: *Context, msg: *kafkaMessage, subscriber
 }
 
 fn subscriptions(self: *Self) !void {
-    // rdkafka's consumer subscribes to a single topic list on the shared
-    // client; calling subscribe per-subscriber *replaces* the prior list, so
-    // only the last registered topic would ever be serviced. Instead, union
-    // every registered topic into one list, subscribe ONCE, and dispatch each
-    // incoming message to the subscriber that owns its topic.
+    // rdkafka's consumer subscribes to one topic list on the shared client.
+    // Calling subscribe per subscriber replaces the prior list, so only the last
+    // registered topic would be serviced. Instead, union all registered topics
+    // into one list, subscribe once, and dispatch each incoming message to the
+    // subscriber that owns its topic.
     if (self.subscriber.items.len == 0) return;
 
     const combined = rdkafka.rd_kafka_topic_partition_list_new(@intCast(self.subscriber.items.len));
@@ -365,8 +364,8 @@ fn subscriptions(self: *Self) !void {
                 rdkafka.RD_KAFKA_PARTITION_UA,
             );
         }
-        // Map topic -> owning subscriber for dispatch. Last registration for a
-        // topic wins, preserving the prior single-topic semantics.
+        // Map topic -> owning subscriber for dispatch. The last registration for
+        // a topic wins, preserving the prior single-topic semantics.
         self.subscriber_by_topic.put(s.topic, s) catch |err| self.container.log.any(err);
     }
 
@@ -417,7 +416,7 @@ fn subscriptions(self: *Self) !void {
             const context = &ctx;
 
             // Dispatch to the subscriber that registered this topic. With no
-            // handler we still commit so the message isn't redelivered.
+            // handler, still commit so the message is not redelivered.
             const sub_ptr = self.subscriber_by_topic.get(msg.topic) orelse {
                 self.commitOffset(context, msg);
                 continue;

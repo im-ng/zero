@@ -1,12 +1,12 @@
 const std = @import("std");
 
-// Update this version on every tagged release
-// TODO: Inject this through build step
+// Update this version on every tagged release.
+// TODO: Inject this version through the build step.
 pub const FRAMEWORK_VERSION = "0.5.5-rc1";
 
 // Safe default ceiling on distinct label sets per Prometheus metric. A runaway
 // label cardinality (e.g. a scanner hitting random 404 URLs) would otherwise
-// allocate unbounded series 0 disables the cap via config.
+// allocate unlimited series. Config `0` disables the cap.
 pub const DEFAULT_METRICS_CARDINALITY_LIMIT: usize = 4096;
 
 pub const APP_ENVIRONMENT = "APP_ENV";
@@ -49,7 +49,7 @@ pub const swaggerUICss = "/.well-known/swagger-ui.css";
 pub const swaggerUIJs = "/.well-known/swagger-ui.js";
 pub const swagger = "/.well-known/swagger";
 
-// --- HTTP server ----------------------------------------------------------
+// HTTP server defaults.
 pub const DEFAULT_HTTP_WORKERS: u16 = 2;
 pub const DEFAULT_HTTP_MAX_BODY_SIZE_BYTES: usize = 8 * 1024 * 1024;
 pub const DEFAULT_HTTP_LARGE_BUFFER_COUNT: u16 = 8;
@@ -60,39 +60,37 @@ pub const DEFAULT_RATE_LIMIT_MAX: u64 = 100;
 pub const DEFAULT_RATE_LIMIT_WINDOW_MS: i64 = 60_000;
 pub const DEFAULT_INBOUND_MAX_CONCURRENT: u32 = 1024;
 
-// --- Container / datasource -----------------------------------------------
+// Container and datasource defaults.
 pub const DEFAULT_PG_POOL_SIZE: u32 = 10;
 pub const DEFAULT_PG_POOL_ACQUIRE_TIMEOUT_MS: u32 = 10_000;
 pub const DEFAULT_NATS_MAX_PULL_WAIT_MS: u32 = 5000;
 pub const DEFAULT_STATEMENT_TIMEOUT_MS: u32 = 30000;
 
-// --- App ------------------------------------------------------------------
+// App defaults.
 pub const DEFAULT_FRAMEWORK_MEM_SIZE: usize = 8;
 pub const DEFAULT_REMOTE_LOG_REFRESH_INTERVAL_S: u64 = 30;
 pub const DEFAULT_HEALTH_CHECK_TIMEOUT_MS: u32 = 3000;
 
-// --- Outbound service / circuit breaker ----------------------------------
+// Outbound service and circuit breaker defaults.
 pub const DEFAULT_SERVICE_RETRY_BASE_MS: i64 = 100;
 pub const DEFAULT_CB_FAILURE_THRESHOLD: u32 = 5;
 pub const DEFAULT_CB_COOLDOWN_MS: u64 = 30_000;
 pub const DEFAULT_CB_HALF_OPEN_TRIALS: u32 = 1;
 
-// --- Pub/Sub retry (kafka / nats / cronz / redis share these) -------------
+// Pub/Sub retry defaults (shared by kafka, nats, cronz and redis).
 pub const DEFAULT_PUBSUB_MAX_ATTEMPTS: u32 = 3;
 pub const DEFAULT_PUBSUB_BACKOFF_MS: i64 = 500;
 
-// --- Cassandra startup (native-protocol port can lag the healthcheck) -----
+// Cassandra startup defaults (the native-protocol port can lag the health check).
 pub const DEFAULT_CASSANDRA_CONNECT_RETRIES: u32 = 20;
 pub const DEFAULT_CASSANDRA_CONNECT_BACKOFF_MS: i64 = 1_000;
 
-// --- Kafka / filestore / context ------------------------------------------
+// Kafka, filestore and context defaults.
 pub const DEFAULT_KAFKA_FLUSH_MS: u32 = 60_000;
 pub const DEFAULT_KAFKA_BATCH_SIZE: u32 = 100;
 pub const DEFAULT_FILESTORE_MAX_BYTES_LOCAL: usize = 100 * 1024 * 1024;
 pub const DEFAULT_FILESTORE_MAX_BYTES_S3: usize = 64 * 1024 * 1024;
 pub const DEFAULT_REQUEST_BODY_LIMIT_BYTES: usize = 100 * 1024 * 1024;
-
-// ===================== Tests =====================
 
 test "constants path values" {
     try std.testing.expectEqualStrings("APP_ENV", APP_ENVIRONMENT);

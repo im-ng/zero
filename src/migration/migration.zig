@@ -36,8 +36,8 @@ pub fn create(c: *root.container) !*migration {
 
 /// Frees the migration registry maps and the `migration` struct.
 pub fn deinit(self: *Self) void {
-    // `map` keys are duped copies owned by the registry; `map.deinit()` frees the
-    // buckets but not the key slices, so free them first.
+    // `map` keys are duped copies owned by the registry. `map.deinit()` frees
+    // the buckets but not the key slices, so free the slices first.
     var it = self.map.iterator();
     while (it.next()) |e| {
         self.container.allocator.free(e.key_ptr.*);
@@ -59,15 +59,13 @@ pub fn run(self: *Self) anyerror!void {
     const ctx = &context;
 
     // The migration context is stack-allocated and torn down at the end of this
-    // function, so free the heap-allocated Postgres session it created. The
-    // SQLite/DuckDB/ClickHouse backends reuse a shared, borrowed connection and
-    // need no cleanup. (This mirrors what the per-request arena does for HTTP
-    // traffic — the arena just resets instead of an explicit free.)
+    // function, so free the heap-allocated Postgres or MySQL session it holds.
+    // SQLite, DuckDB and ClickHouse reuse a borrowed connection and need no
+    // cleanup. The per-request arena does the same for HTTP traffic by resetting.
     defer {
-        // Postgres and MySQL each hand the migration context its own heap session
-        // (borrowing the shared pool); free it here. SQLite/DuckDB/ClickHouse reuse
-        // a single borrowed connection and need no cleanup. The free must match the
-        // session's concrete type — `destroy` sizes the free from the pointer type.
+        // Postgres and MySQL each hand the migration context its own heap
+        // session (borrowing the shared pool); free it here. `destroy` must
+        // match the concrete session type because it sizes the free from it.
         if (self.container.SQL != null) {
             const session = @as(*root.SQL, @ptrCast(@alignCast(ctx.SQL.ptr)));
             ctx.allocator.destroy(session);
@@ -87,9 +85,10 @@ pub fn run(self: *Self) anyerror!void {
         try sqlMigrator.checkAndCreateMigrationTable(ctx);
         rel_last = try sqlMigrator.lastMigration(ctx);
 
-        // Serialize migration runs across replicas: a session-level advisory lock so
-        // two app instances starting up at once can't apply the same migration
-        // concurrently (Postgres only — SQLite/DuckDB/ClickHouse have no advisory locks).
+        // Serialize migration runs across replicas with a session-level advisory
+        // lock, so two app instances starting at once cannot apply the same
+        // migration concurrently. Postgres only: SQLite, DuckDB and ClickHouse
+        // have no advisory locks.
         if (self.container.datasource.dialect == .postgres) {
             _ = ctx.SQL.exec(ctx, "SELECT pg_advisory_lock(9112025)", .{}) catch |err| {
                 ctx.any(err);
@@ -118,11 +117,11 @@ pub fn run(self: *Self) anyerror!void {
         const value = self.map.get(keyAsString);
 
         if (value) |m| {
-            // Per-dialect scoping: a relational migration tagged with a specific
-            // dialect only runs when that dialect is the active `ctx.SQL`. A pack
-            // ships postgres/sqlite/duckdb/clickhouse DDL together; only the
-            // live dialect's version is applied, the rest are skipped (not
-            // recorded) so they stay pending for when that backend is selected.
+            // Per-dialect scoping: a relational migration tagged with one dialect
+            // runs only when that dialect is the active `ctx.SQL`. A pack ships
+            // postgres, sqlite, duckdb and clickhouse DDL together; only the
+            // live dialect's version is applied. The rest are skipped and stay
+            // pending for when that backend is selected.
             if (m.target == .relational and m.dialect != null and
                 m.dialect != self.container.datasource.dialect)
             {
@@ -130,9 +129,9 @@ pub fn run(self: *Self) anyerror!void {
                 continue;
             }
 
-            // Per-backend scoping: a NoSQL migration tagged with a backend only
-            // runs when that backend is the active `ctx.NoSQL`. Keeps CQL and
-            // N1QL DDL from cross-applying across Cassandra and Couchbase.
+            // Per-backend scoping: a NoSQL migration tagged with one backend runs
+            // only when that backend is the active `ctx.NoSQL`. This keeps CQL and
+            // N1QL DDL from cross-applying between Cassandra and Couchbase.
             if (m.target == .nosql and m.backend != null and
                 m.backend != self.container.nosql_backend)
             {
@@ -162,10 +161,10 @@ pub fn run(self: *Self) anyerror!void {
                 m.run(ctx) catch |err| {
                     self.executionError(ctx, m);
                     ctx.any(err);
-                    // Do NOT record a failed migration as applied. Roll back whatever the
-                    // migration did so a partial apply isn't left behind, and leave it
-                    // *unrecorded* so it is retried on the next run instead of being
-                    // masked as UP and permanently skipped.
+                    // Do not record a failed migration as applied. Roll back what
+                    // it did so no partial apply remains, and leave it unrecorded
+                    // so the next run retries it instead of masking it as UP and
+                    // skipping it forever.
                     ctx.SQL.rollback();
                     continue;
                 };
@@ -194,8 +193,9 @@ pub fn run(self: *Self) anyerror!void {
                 m.run(ctx) catch |err| {
                     self.executionError(ctx, m);
                     ctx.any(err);
-                    // NoSQL/CQL has no transactions, so a failed migration is simply
-                    // left unrecorded (retried next run) rather than rolled back.
+                    // NoSQL and CQL have no transactions, so a failed migration
+                    // is left unrecorded (retried on the next run) instead of
+                    // rolled back.
                     continue;
                 };
 

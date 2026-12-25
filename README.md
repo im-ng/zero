@@ -197,6 +197,7 @@ Every feature ships with a runnable example under [`examples/`](examples). Pick 
 **Basics**
 
 - [`zero-basic`](examples/zero-basic): JSON / text routes, DB read, key-value, local file store.
+- [`zero-hello-sqlite`](examples/zero-hello-sqlite): Hello Zero plus persistent `/notes` in one SQLite file.
 - [`zero-stream`](examples/zero-stream): Live host/cpu/status metrics streamed over WebSocket + cron.
 - [`zero-websocket`](examples/zero-websocket): Minimal WebSocket handler.
 - [`zero-todo-htmx`](examples/zero-todo-htmx): HTMX UI backed by AutoCRUD.
@@ -464,7 +465,7 @@ For stable work prefer the `v0.5.3` tag; `main` tracks the 0.17 experimental bas
 
 ```
 src/                  framework source (App, Context, container, datasource, pubsub, …)
-examples/             34 runnable example apps
+examples/             35 runnable example apps
 configs/.env          per-environment configuration
 static/               embedded swagger UI + framework assets
 build.zig             build wiring (test / integration / validation / bench)

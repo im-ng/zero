@@ -2,19 +2,20 @@ const std = @import("std");
 const root = @import("../../zero.zig");
 const client = @import("mongodbClient.zig");
 
-/// MongoDB document backend over the pure-Zig `mongodbClient.zig` wire protocol
-/// (OP_MSG + SCRAM-SHA-256, optional TLS). Exposes the same `get`/`put`/`delete`/
-/// `query` surface as the Cassandra backend; `statement` is a JSON MongoDB command
-/// (the caller supplies the full command, matching the NoSQL full-statement model).
+/// MongoDB document backend over the pure-Zig `mongodbClient.zig` wire
+/// protocol (OP_MSG and SCRAM-SHA-256, optional TLS). It exposes the same
+/// `get`/`put`/`delete`/`query` surface as the Cassandra backend. `statement`
+/// is a JSON MongoDB command; the caller supplies the full command, matching
+/// the NoSQL full-statement model.
 pub const MongoDB = struct {
     allocator: std.mem.Allocator,
     conn: *client.Connection,
     db: []const u8,
-    // Last upstream failure, surfaced thread-safely via `lastError()`. The HTTP
-    // status (always 0 here — MongoDB has no HTTP layer) and an `ErrorKind` are
-    // stored atomically (no shared heap buffer), so concurrent requests and the
-    // health probe read them without a lock or a use-after-free. Both reset at
-    // the start of each call via `clearErr`.
+    // Last upstream failure, surfaced thread-safely via `lastError()`. The status
+    // (always 0 here, because MongoDB has no HTTP layer) and an `ErrorKind` live
+    // in atomics with no shared heap buffer, so concurrent requests and the
+    // health probe read them without a lock or use-after-free. Each call resets
+    // both via `clearErr`.
     last_status: std.atomic.Value(u16) = std.atomic.Value(u16).init(0),
     last_kind: std.atomic.Value(u8) = std.atomic.Value(u8).init(0),
 
@@ -89,19 +90,19 @@ pub const MongoDB = struct {
         return try self.run(ctx, statement);
     }
 
-    /// Remove (drop) an existing collection by name via MongoDB's `drop` command.
-    /// `name` is a developer-supplied collection identifier and is interpolated as
-    /// a JSON string value, so it must not contain an unescaped `"` or `\`.
+    /// Drop an existing collection by name with MongoDB's `drop` command. `name`
+    /// is a developer-supplied collection identifier and is interpolated as a
+    /// JSON string value. It must not contain an unescaped `"` or `\`.
     pub fn dropCollection(self: *MongoDB, ctx: *root.Context, name: []const u8) ![]const u8 {
         const cmd = try std.fmt.allocPrint(ctx.allocator, "{{\"drop\":\"{s}\"}}", .{name});
         defer ctx.allocator.free(cmd);
         return self.run(ctx, cmd);
     }
 
-    /// Thread-safe last-failure accessor. Returns `null` when the most recent
-    /// attempt succeeded (or none has been made). `code` names the `ErrorKind`
-    /// and `status` is always 0 for this non-HTTP backend. The returned struct
-    /// is a copy with no shared heap buffer, so it is safe to read.
+    /// Thread-safe last-failure accessor. Returns null when the most recent
+    /// attempt succeeded or none has run. `code` names the `ErrorKind`; `status`
+    /// is always 0 for this non-HTTP backend. The returned struct is a copy
+    /// with no shared heap buffer, so it is safe to read.
     pub fn lastError(self: *MongoDB) ?root.Error.DataSourceError {
         const kind = @as(root.Error.ErrorKind, @fromBackingInt(@intCast(self.last_kind.load(.monotonic))));
         if (kind == .none) return null;

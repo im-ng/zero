@@ -4,15 +4,15 @@ const httpz = root.httpz;
 const Context = @import("context.zig").Context;
 const utils = root.utils;
 
-// Tests for Context split out of context.zig (674 lines) so the source file
-// stays free of test code. All exercised Context methods here are `pub`.
+// Tests for Context, kept outside `context.zig` so the source file stays free
+// of test code. All exercised Context methods here are `pub`.
 
 test "context: protobuf bindProto and protobuf round-trip" {
     const protobuf = @import("protobuf");
     const t = httpz.testing;
 
-    // A minimal protobuf message described entirely via the generic
-    // protobuf.encode/decode primitives (no generated code needed here).
+    // A minimal protobuf message defined with the generic `protobuf.encode` and
+    // `protobuf.decode` primitives. No generated code is needed here.
     const TestMsg = struct {
         value: []const u8 = &.{},
 
@@ -31,26 +31,26 @@ test "context: protobuf bindProto and protobuf round-trip" {
     var testing = t.init(.{});
     defer testing.deinit();
 
-    // Encode a TestMsg into protobuf bytes.
+    // Serialize a `TestMsg` to protobuf bytes.
     const msg = TestMsg{ .value = "hello protobuf" };
     var w: std.Io.Writer.Allocating = .init(testing.arena);
     try msg.encode(&w.writer, testing.arena);
     const encoded = w.written();
 
-    // Put the encoded bytes on the request body.
+    // Set the request body to the encoded bytes.
     testing.body(encoded);
 
-    // Build a Context over the mocked request/response.
+    // Build a Context around the mock request and response.
     var ctx: Context = undefined;
     ctx.allocator = testing.arena;
     ctx.request = testing.req;
     ctx.response = testing.res;
 
-    // bindProto decodes the body.
+    // `bindProto` decodes the request body.
     const decoded = (try ctx.bindProto(TestMsg)).?;
     try std.testing.expectEqualStrings("hello protobuf", decoded.value);
 
-    // protobuf serializes back into the response.
+    // `protobuf` serializes the value into the response.
     try ctx.protobuf(decoded);
     try testing.expectStatusCode(.ok);
     try testing.expectHeader("content-type", "application/x-protobuf");
@@ -125,8 +125,8 @@ test "context: file serves a local file as a download" {
 }
 
 /// Minimal container with no backend wired, so `Context.init` takes the
-/// "nothing configured" path for every handle. Same shape as the mock container
-/// in `validation/memory_test.zig`.
+/// not-configured path for every handle. It has the same shape as the mock
+/// container in `validation/memory_test.zig`.
 fn containerWithoutBackends() root.container {
     return root.container{
         .allocator = std.testing.allocator,
@@ -157,24 +157,24 @@ test "context: with no backend configured, handles are safe to touch" {
     var c = containerWithoutBackends();
     var ctx = try Context.init(testing.arena, &c, testing.req, testing.res);
 
-    // SQL keeps its type and reports the missing backend, instead of reading an
+    // SQL keeps its type and reports the missing backend. It does not read an
     // undefined backend pointer.
     try std.testing.expectEqual(root.datasourceInterface.Dialect.none, ctx.SQL.dialect);
     try std.testing.expectError(error.SQLNotConfigured, ctx.SQL.exec(&ctx, "SELECT 1", .{}));
 
-    // A backend that is not configured is null, not an undefined pointer.
+    // An unconfigured backend is `null`, not an undefined pointer.
     try std.testing.expect(ctx.MQ == null);
     try std.testing.expect(ctx.KF == null);
     try std.testing.expect(ctx.NATS == null);
 
-    // PubSub keeps its type, like SQL, and reports the missing backend.
+    // PubSub, like SQL, keeps its type and reports the missing backend.
     try std.testing.expectError(error.PubSubNotConfigured, ctx.PubSub.publish("orders", "{}"));
     const Hook = struct {
         fn hook(_: *Context) anyerror!void {}
     };
     try std.testing.expectError(error.PubSubNotConfigured, ctx.PubSub.subscribe("orders", Hook.hook));
 
-    // An HTTP request carries no CLI flags. The lookup must read a valid empty
-    // map and answer null.
+    // An HTTP request carries no CLI flags. The lookup must read a valid empty map
+    // and return `null`.
     try std.testing.expect(ctx.cliParam("name") == null);
 }

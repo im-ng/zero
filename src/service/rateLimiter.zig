@@ -4,10 +4,10 @@ const utils = root.utils;
 const constants = root.constants;
 
 /// Per-service fixed-window rate limiter for outbound HTTP calls. One instance
-/// is created per registered service (`app.addHttpService`) and guards every
-/// get/post/put/delete against that downstream. Exceeding `limit` within
-/// `window_ms` makes `before()` return `error.RateLimited`, which the client
-/// surfaces as `ClientError.RateLimited` (fail-fast, no network call).
+/// exists per registered service (`app.addHttpService`) and guards every
+/// get/post/put/delete to that downstream. Exceeding `limit` within `window_ms`
+/// makes `before()` return `error.RateLimited`. The client surfaces this as
+/// `ClientError.RateLimited` and fails fast with no network call.
 pub const RateLimiterConfig = struct {
     allocator: std.mem.Allocator,
     enabled: bool = false,
@@ -37,7 +37,7 @@ pub const RateLimiter = struct {
         };
     }
 
-    /// Returns `error.RateLimited` when the current window is exhausted.
+    /// Return `error.RateLimited` when the current window is exhausted.
     pub fn before(self: *RateLimiter) !void {
         if (!self.enabled) return;
         const now = utils.nowMonotonic().nanoseconds;
@@ -54,20 +54,15 @@ pub const RateLimiter = struct {
     }
 };
 
-// ===================== Tests =====================
-
 test "RateLimiter: allows up to limit then trips, resets after window" {
     const testing = std.testing;
     var lim = RateLimiter.init(.{ .allocator = testing.allocator, .enabled = true, .limit = 2, .window_ms = 60_000 });
 
-    // First two requests pass.
     try lim.before();
     try lim.before();
 
-    // Third exceeds the limit.
     try testing.expectError(error.RateLimited, lim.before());
 
-    // Disabled limiter never trips.
     var off = RateLimiter.init(.{ .allocator = testing.allocator, .enabled = false, .limit = 0, .window_ms = 60_000 });
     try off.before();
 }

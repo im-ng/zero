@@ -12,9 +12,9 @@ fn point(alloc: std.mem.Allocator, port: u16) ![]const u8 {
     return try std.fmt.allocPrint(alloc, "127.0.0.1:{d}", .{port});
 }
 
-// These exercise the real `zul` N1QL/HTTP path over loopback through
-// `FakeServer`. Each call passes a full N1QL `statement` (the datasource no
-// longer decomposes collection/key/value) — see `couchbase.zig`.
+// These tests exercise the real `zul` N1QL/HTTP path over loopback through
+// `FakeServer`. Each call passes a full N1QL `statement`; the datasource does not
+// decompose collection/key/value (see `couchbase.zig`).
 
 test "Couchbase get returns the first result document" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);

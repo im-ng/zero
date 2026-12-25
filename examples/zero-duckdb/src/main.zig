@@ -29,9 +29,8 @@ pub fn main(init: std.process.Init) !void {
 
     const app = try App.new(allocator, init.io, init.environ_map);
 
-    // In-process OLAP SQL engine. No external service required.
-    // Pass a file path instead of ":memory:" for a persistent database.
-    // try app.addDuckDB(app.config.get("DUCKDB_PATH"));
+    // In-process OLAP SQL engine. No external service is required. Pass a file
+    // path instead of ":memory:" to persist the database.
 
     try migrations.all(app);
     try app.runMigrations();
@@ -45,7 +44,7 @@ pub fn main(init: std.process.Init) !void {
 
     try app.run();
 
-    // Bail out if leak detected on load test
+    // Exit with code 1 if a load test detects leaks.
     if (gpa.detectLeaks() > 0) {
         std.process.exit(1);
     }

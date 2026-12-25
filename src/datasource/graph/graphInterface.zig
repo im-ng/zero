@@ -3,27 +3,27 @@ const root = @import("../../zero.zig");
 const service = root.circuit_breaker;
 const utils = root.utils;
 
-/// Graph database backends. Resolved at runtime from config so the same
+/// Graph database backends. Runtime config resolves the backend so one
 /// type-erased `Graph` handle works for any configured backend. Add new
 /// backends (Neptune, Neo4j, …) here and a case in the `switch`.
 pub const Backend = enum {
     /// Dgraph graph database over its HTTP query/mutate API (`/_api` style
-    /// `/query` + `/mutate`). Backed by `src/datasource/graph/dgraph.zig`.
+    /// `/query` and `/mutate`). Backed by `src/datasource/graph/dgraph.zig`.
     dgraph,
-    /// Test-only backend backed by `MockBackend`. Lets the `Graph` dispatch be
-    /// exercised without a running Dgraph.
+    /// Test-only backend backed by `MockBackend`. It exercises `Graph` dispatch
+    /// without a running Dgraph.
     mock,
 };
 
 /// Connection options for a `Graph` backend.
 pub const Options = struct {
     url: []const u8,
-    /// Optional `X-Dgraph-AccessToken` (Dgraph Cloud / Enterprise auth).
+    /// Optional `X-Dgraph-AccessToken` for Dgraph Cloud or Enterprise auth.
     api_key: ?[]const u8 = null,
 };
 
 /// Unified, type-erased graph interface.
-/// Usage (mirrors `ctx.Search` / `ctx.SQL`):
+/// Usage (mirrors `ctx.Search` and `ctx.SQL`):
 ///   const res = try ctx.Graph.query(ctx, "query { me { name } }");
 ///   const res = try ctx.Graph.mutate(ctx, "{\"set\":[{\"name\":\"Alice\"}]}");
 pub const Graph = struct {
@@ -34,7 +34,7 @@ pub const Graph = struct {
     breaker: ?service.CircuitBreaker = null,
     metricz: ?*root.metricz = null,
 
-    /// Build an interface handle from a concrete backend pointer.
+    /// Builds a handle from a concrete backend pointer.
     pub fn init(ptr: anytype, backend: Backend, breaker: ?service.CircuitBreaker, metricz: ?*root.metricz) Graph {
         return .{
             .ptr = @ptrCast(@alignCast(ptr)),
@@ -65,7 +65,7 @@ pub const Graph = struct {
         }
     }
 
-    /// Construct a fully wired handle from backend + options.
+    /// Builds a fully wired handle from a backend and options.
     pub fn build(container: *root.container, backend: Backend, opts: Options) !*Graph {
         const impl: *anyopaque = switch (backend) {
             .dgraph => blk: {
@@ -86,8 +86,8 @@ pub const Graph = struct {
         return handle;
     }
 
-    /// Run a query (GraphQL or DQL) and return the raw response body, owned by
-    /// `ctx.allocator`. Caller frees.
+    /// Runs a query (GraphQL or DQL) and returns the raw response body, owned
+    /// by `ctx.allocator`. The caller frees it.
     pub fn query(self: *Graph, ctx: *root.Context, q: []const u8) ![]const u8 {
         if (self.breaker) |*b| b.before() catch return error.CircuitOpen;
         const start = utils.nowMonotonic();
@@ -108,8 +108,8 @@ pub const Graph = struct {
         return r;
     }
 
-    /// Run a mutation (JSON/RDF) and return the raw response body, owned by
-    /// `ctx.allocator`. Caller frees.
+    /// Runs a mutation (JSON or RDF) and returns the raw response body, owned
+    /// by `ctx.allocator`. The caller frees it.
     pub fn mutate(self: *Graph, ctx: *root.Context, m: []const u8) ![]const u8 {
         if (self.breaker) |*b| b.before() catch return error.CircuitOpen;
         const start = utils.nowMonotonic();
@@ -130,9 +130,9 @@ pub const Graph = struct {
         return r;
     }
 
-    /// Right after catching an error, report the last failure class to the
-    /// health probe. Returns a *copy* of the status/`ErrorKind` (no shared heap
-    /// buffer), so it is thread-safe to call from the probe.
+    /// Reports the last failure class to the health probe right after an error
+    /// is caught. It returns a copy of the status and `ErrorKind` (no shared
+    /// heap buffer), so the probe can call it from another thread.
     pub fn lastError(self: *Graph) ?root.Error.DataSourceError {
         return switch (self.backend) {
             .dgraph => @as(*root.Dgraph, @ptrCast(@alignCast(self.ptr))).lastError(),
@@ -140,7 +140,7 @@ pub const Graph = struct {
         };
     }
 
-    /// Free the backend impl and the type-erased handle.
+    /// Frees the backend impl and the type-erased handle.
     pub fn deinit(self: *Graph, allocator: std.mem.Allocator) void {
         switch (self.backend) {
             .dgraph => @as(*root.Dgraph, @ptrCast(@alignCast(self.ptr))).deinit(allocator),
@@ -150,8 +150,8 @@ pub const Graph = struct {
     }
 };
 
-/// Native-free backend used by tests to verify `Graph` dispatch without a
-/// running Dgraph.
+/// Native-free backend for tests to verify `Graph` dispatch without a running
+/// Dgraph.
 pub const MockBackend = struct {
     queries: u32 = 0,
     mutations: u32 = 0,

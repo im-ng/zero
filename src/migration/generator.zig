@@ -22,17 +22,16 @@ fn nameLessThan(_: void, a: []const u8, b: []const u8) bool {
     return std.mem.lessThan(u8, a, b);
 }
 
-/// Scaffold a new migration into `src/migrations/` (the CLI entry point).
+/// Scaffold a new migration in `src/migrations/`. This is the CLI entry point.
 pub fn add(allocator: std.mem.Allocator, raw_name: []const u8, io: std.Io) !void {
     return addToDir(allocator, migrations_dir, raw_name, io);
 }
 
-/// Scaffold a new migration into `dir`, then regenerate `all.zig` there.
+/// Scaffold a new migration in `dir`, then regenerate `all.zig` there.
 fn addToDir(allocator: std.mem.Allocator, dir: []const u8, raw_name: []const u8, io: std.Io) !void {
     const name = try sanitizeName(allocator, raw_name);
     const cwd = std.Io.Dir.cwd();
 
-    // 2. Create the migrations directory if it does not exist (mkdir -p).
     cwd.createDirPath(io, dir) catch |err| switch (err) {
         error.PathAlreadyExists => {},
         else => return err,
@@ -44,7 +43,7 @@ fn addToDir(allocator: std.mem.Allocator, dir: []const u8, raw_name: []const u8,
         .{ dir, name },
     );
 
-    // Guard: do not clobber an existing migration.
+    // Do not overwrite an existing migration.
     const existing = cwd.openFile(
         io,
         file_path,
@@ -61,7 +60,6 @@ fn addToDir(allocator: std.mem.Allocator, dir: []const u8, raw_name: []const u8,
 
     const epoch = epochSeconds(io);
 
-    // The migration run function is named `<name>_run`.
     const fn_name = try std.fmt.allocPrint(allocator, "{s}_run", .{name});
     defer allocator.free(fn_name);
 
@@ -80,8 +78,8 @@ fn addToDir(allocator: std.mem.Allocator, dir: []const u8, raw_name: []const u8,
     try sb.appendSlice(allocator, epoch_line);
     allocator.free(epoch_line);
 
-    // Normal (non-multiline) string literal so the SQL placeholder's `\\`
-    // survives verbatim as two backslashes in the generated file.
+    // Use a normal string literal, not a multiline literal, so the SQL
+    // placeholder's backslashes survive in the generated file.
     const fn_prefix = try std.fmt.allocPrint(
         allocator,
         "pub fn {s}(c: *Context) anyerror!void {{\n    const query =\n",
@@ -90,9 +88,9 @@ fn addToDir(allocator: std.mem.Allocator, dir: []const u8, raw_name: []const u8,
     try sb.appendSlice(allocator, fn_prefix);
     allocator.free(fn_prefix);
 
-    // The generated file needs exactly two backslashes (`\\`) to start the
-    // multiline-string SQL line. A Zig string literal halves backslashes, so
-    // four source backslashes yield the two we want in the output file.
+    // The generated file needs two backslashes to start the multiline-string SQL
+    // line. A Zig string literal halves backslashes, so four source backslashes
+    // yield two in the output file.
     try sb.appendSlice(
         allocator,
         "        \\\\ -- TODO: write your migration SQL\n    ;\n    _ = try c.SQL.exec(c, query, .{});\n}\n\n",
@@ -118,8 +116,8 @@ fn addToDir(allocator: std.mem.Allocator, dir: []const u8, raw_name: []const u8,
     printReminders(allocator, file_path, epoch, dir, io);
 }
 
-/// Rebuild `all.zig` by scanning the directory for `*.zig` files (excluding
-/// `all.zig`). Run order is irrelevant — `migration.run` sorts by
+/// Rebuild `all.zig` from the `*.zig` files in the directory, excluding
+/// `all.zig`. Run order does not matter: `migration.run` sorts by
 /// migrationNumber at execution time.
 fn regenerateAll(allocator: std.mem.Allocator, io: std.Io, cwd: std.Io.Dir, dir: []const u8) !void {
     var d = cwd.openDir(
@@ -239,7 +237,7 @@ test "generator: scaffold migration and regenerate all.zig" {
     try addToDir(allocator, dir, "create-user-table", io);
     try addToDir(allocator, dir, "add_entries", io);
 
-    // First migration should have been sanitized: hyphen -> underscore.
+    // The first migration name is sanitized: hyphen becomes underscore.
     _ = cwd.openFile(io, dir ++ "/create_user_table.zig", .{}) catch |err| {
         std.debug.print("expected create_user_table.zig: {any}\n", .{err});
         return err;
@@ -257,11 +255,11 @@ test "generator: scaffold migration and regenerate all.zig" {
     try ta.expect(std.mem.indexOf(u8, all_buf, "try app.addMigration(k, add_entries._migrate);") != null);
     try ta.expect(std.mem.indexOf(u8, all_buf, "app.container.allocator.free(k);") != null);
 
-    // Re-adding the same name must be rejected.
+    // Adding the same name again must be rejected.
     try ta.expectError(error.MigrationAlreadyExists, addToDir(allocator, dir, "create-user-table", io));
 }
 
-/// Test-only: read a whole file via std.Io (mirrors context.File).
+/// Test only: read a whole file via std.Io.
 fn readFileAlloc(allocator: std.mem.Allocator, io: std.Io, path: []const u8) ![]const u8 {
     const file = try std.Io.Dir.cwd().openFile(io, path, .{});
     defer file.close(io);

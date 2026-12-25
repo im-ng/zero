@@ -5,8 +5,8 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
     const features = common.Features.init(b);
-    // Resolve every dependency once. build/common.zig owns the wiring so a new
-    // module (or optional backend) is added in one place, not five.
+    // Resolve dependency wiring once. `build_common.zig` owns it, so a new
+    // module or backend changes one file.
     const deps = common.Deps.init(b, target, optimize, features);
 
     const zero_module = b.addModule("zero", .{
@@ -17,8 +17,8 @@ pub fn build(b: *std.Build) void {
     });
     common.wire(zero_module, deps, features, target);
 
-    // Test, integration, validation and bench modules share the exact same
-    // dependency set; only their root source file differs.
+    // The test, integration, validation and bench modules use the same
+    // dependencies. Only the root source file differs.
     const roots = [_][]const u8{
         "src/tests.zig",
         "src/tests_integration.zig",
@@ -38,30 +38,29 @@ pub fn build(b: *std.Build) void {
         modules[i] = module;
     }
 
-    // Zig 0.16 Debug emits DWARFv5 with one DW_AT_rnglists_base per CU; kcov
-    // silently drops every CU after the first (kcov issue #496), blanking the
-    // coverage report. use_llvm emits a single merged DWARFv4 CU instead.
+    // kcov drops DWARFv5 compile units after the first one (kcov issue #496).
+    // LLVM emits one merged DWARFv4 unit instead.
     const unit_tests = b.addTest(.{
         .root_module = modules[0],
         .use_llvm = true,
     });
 
-    // Integration tests drive real native drivers, so they are excluded from
-    // the kcov-traced unit build and run via their own step.
+    // Integration tests use native drivers. They run outside the kcov unit
+    // build.
     const integration_tests = b.addTest(.{ .root_module = modules[1] });
     const run_integration = b.addRunArtifact(integration_tests);
     const integration_step = b.step("test-integration", "Run integration tests (real database)");
     integration_step.dependOn(&run_integration.step);
 
-    // Memory-validation harness: allocations under Context released per
-    // request / cron tick / pubsub message. Also excluded from kcov.
+    // Validation checks that request, cron and pubsub allocations are freed.
+    // It runs outside kcov.
     const validation_tests = b.addTest(.{ .root_module = modules[2] });
     const run_validation = b.addRunArtifact(validation_tests);
     const validation_step = b.step("test-validation", "Validate Context memory management (HTTP/cron/pubsub)");
     validation_step.dependOn(&run_validation.step);
 
-    // HTTP load/benchmark harness: starts the real zero App and drives it with
-    // zul.http.Client. Run ./zig-out/bin/bench directly, not `zig build run`.
+    // Bench builds the real App and drives it with `zul.http.Client`. Run
+    // `./zig-out/bin/bench` directly.
     const bench_exe = b.addExecutable(.{ .name = "bench", .root_module = modules[3] });
     const install_bench = b.addInstallArtifact(bench_exe, .{});
     const bench_step = b.step("bench", "Build the HTTP load/benchmark harness");
@@ -86,9 +85,8 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(&run_exe_tests.step);
     }
 
-    // The shipped `zero` binary is the migrator CLI only. It has its own root
-    // module so the release build links nothing beyond libc — no datasources,
-    // no OpenSSL, no Kafka.
+    // The `zero` binary contains only the migrator CLI. Its root module keeps
+    // the release binary on libc, without datasources, OpenSSL or Kafka.
     const cli_module = b.createModule(.{
         .root_source_file = b.path("src/cli_main.zig"),
         .target = target,
@@ -100,11 +98,11 @@ pub fn build(b: *std.Build) void {
     const zero_step = b.step("zero", "Build the zero CLI (./zig-out/bin/zero)");
     zero_step.dependOn(&install_zero.step);
 
-    // `zig build` (the default step) also produces the zero CLI.
+    // The default `zig build` step also builds the zero CLI.
     b.getInstallStep().dependOn(&install_zero.step);
 
-    // Protobuf code generation. The first run downloads protoc; pass a local
-    // binary with `.protoc = b.path("protoc")` to build fully offline.
+    // The first protobuf run downloads `protoc`. Pass
+    // `.protoc = b.path("protoc")` to build offline.
     const protobuf_mod = @import("protobuf");
     const gen_proto = b.step("gen-proto", "Generate Zig structs from .proto definitions");
     const protoc_step = protobuf_mod.RunProtocStep.create(deps.protobuf_dep.builder, target, .{

@@ -1,8 +1,8 @@
 name: SBOM
 
-# Produce a CycloneDX SBOM from build.zig.zon on every push and PR, and on
-# manual trigger. The artifact is `final-sbom.json`, ready for Dependency-Track
-# / Grype or to attach to a release.
+# Create a CycloneDX SBOM from build.zig.zon on each push, pull request, and
+# manual run. The `final-sbom.json` artifact is ready for Dependency-Track,
+# Grype, or a release attachment.
 on:
   push:
     branches: [ main, master ]
@@ -16,7 +16,7 @@ permissions:
 jobs:
   sbom:
     runs-on: ubuntu-latest
-    # The image ships awk/jq and Zig 0.17.0 — no runtime install steps needed.
+    # The image includes awk, jq, and Zig 0.17.0. No runtime install steps are needed.
     container:
       image: imng/zero-kcov:0.3.6@sha256:7e20a30c3e398061fc6fca6994ca9f34ca8ce7e154112462bd883ab0d51aaf50
       options: --security-opt seccomp=unconfined

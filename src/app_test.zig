@@ -7,9 +7,9 @@ const Context = root.Context;
 const health = app.health;
 const startup = app.startup;
 
-// Tests for app.zig (1533 lines) split out so the source file stays free of
-// test code. Only tests reachable through `pub` symbols live here: the
-// `safeStaticPath` test stays in app.zig because the helper is file-private.
+// Tests for `app.zig`, split out so the source file stays free of test code.
+// Only tests reachable through `pub` symbols live here. The `safeStaticPath`
+// test stays in `app.zig` because the helper is file-private.
 
 test "parseLogLevel / logLevelName round-trip" {
     try std.testing.expectEqual(@as(?u8, 0), app.parseLogLevel("debug"));
@@ -103,7 +103,7 @@ test "app: startup probe reports 503 before ready and 200 after" {
     // `started` defaults to false; the container above did not call App.run().
     try std.testing.expectEqual(false, c.started.load(.monotonic));
 
-    // Before ready: fresh testing context so the response buffer is clean.
+    // Before ready: use a fresh testing context so the response buffer is clean.
     {
         var testing = t.init(.{});
         defer testing.deinit();
@@ -119,7 +119,7 @@ test "app: startup probe reports 503 before ready and 200 after" {
         try std.testing.expect(std.mem.indexOf(u8, pr.body, "DOWN") != null);
     }
 
-    // Simulate App.run() having finished wiring and the server listening.
+    // Simulate that App.run() finished wiring and the server is listening.
     c.started.store(true, .monotonic);
     {
         var testing = t.init(.{});

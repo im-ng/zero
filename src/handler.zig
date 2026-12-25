@@ -12,8 +12,8 @@ const wsHandler = root.WSHandler;
 const server = @This();
 const Self = @This();
 
-// recommended to have middleware logic inside
-// custom dispatch methods against individual middlewares
+// Put middleware logic in custom dispatch methods against individual
+// middlewares.
 pub const Handler = struct {
     _req: *httpz.Request = undefined,
     _res: *httpz.Response = undefined,
@@ -22,25 +22,25 @@ pub const Handler = struct {
     wsClient: wsHandler = undefined,
 
     /// Inbound bulkhead: count of in-flight requests, capped at `max_concurrent`
-    /// (0 = unlimited). When at capacity, `dispatch` rejects with 503 instead of
-    /// queuing, protecting the server from overload.
+    /// (0 = unlimited). At capacity, `dispatch` rejects with 503 instead of
+    /// queuing, to protect the server from overload.
     in_flight: std.atomic.Value(u32) = undefined,
     max_concurrent: u32 = 0,
 
     pub const WebsocketHandler = wsHandler;
 
-    // Metric recording: `app_http_response_hits` is incremented on EVERY request
-    // so it reports the true total request count. The `app_http_response` latency
-    // histogram is a 1-in-METRIC_SAMPLE_RATE sample to limit per-vector mutex
-    // acquisitions; its `_count`/`_sum` are a representative sample and will be
-    // smaller than `hits` by ~the sample rate.
+    // `app_http_response_hits` increments on every request, so it reports the
+    // true total. The `app_http_response` latency histogram samples 1 in
+    // METRIC_SAMPLE_RATE requests to limit mutex acquisitions per vector. Its
+    // `_count`/`_sum` are a representative sample, about the sample rate below
+    // `hits`.
     var metric_tick: std.atomic.Value(u64) = .init(0);
     const METRIC_SAMPLE_RATE: u64 = 32;
 
     /// Return a correlation id for an access log line. Error handlers can run
-    /// before tracz has stamped the response, so a forced unwrap here would
-    /// panic while handling an existing failure. Prefer the response value,
-    /// then the inbound header, then a stable placeholder.
+    /// before tracz stamps the response, so a forced unwrap would panic while
+    /// handling an existing failure. Prefer the response value, then the inbound
+    /// header, then a stable placeholder.
     fn correlationId(req: *const httpz.Request, res: *const httpz.Response) []const u8 {
         if (res.headers.get("X-Correlation-ID")) |id| {
             return id;
@@ -52,14 +52,12 @@ pub const Handler = struct {
     }
 
     pub fn metric(self: *Handler, duration: f64, method: []const u8, status: u16, path: []const u8) !void {
-        // Accurate total on every request.
         try self.container.metricz.responseHits(.{
             .method = method,
             .path = path,
             .status = status,
         }, 1);
 
-        // Latency histogram: representative sample only.
         const tick = metric_tick.fetchAdd(1, .monotonic);
         if (tick % METRIC_SAMPLE_RATE != 0) {
             return;
@@ -73,8 +71,8 @@ pub const Handler = struct {
     }
 
     pub fn ws(self: *Handler, action: Responder.Do(*Context), req: *httpz.Request, res: *httpz.Response) !void {
-        // Apply the inbound bulkhead to websocket handshakes too (otherwise WS
-        // upgrades bypass the concurrency cap that `dispatch` enforces).
+        // Apply the inbound bulkhead to websocket handshakes too. Otherwise WS
+        // upgrades bypass the concurrency cap that `dispatch` enforces.
         if (self.max_concurrent > 0) {
             const n = self.in_flight.fetchAdd(1, .monotonic);
             if (n >= self.max_concurrent) {
@@ -87,10 +85,9 @@ pub const Handler = struct {
             defer _ = self.in_flight.fetchSub(1, .monotonic);
         }
 
-        // The websocket connection outlives this request, so the Context must be
-        // heap-allocated with a persistent allocator. Using req.arena (and a
-        // stack variable) left a dangling pointer that crashed on the first
-        // message (garbage allocator vtable during logging).
+        // The websocket connection outlives this request, so the Context must
+        // live on the heap with a persistent allocator. A request-arena or stack
+        // Context left a dangling pointer and crashed on the first message.
         const ctx = try self.container.allocator.create(Context);
         ctx.* = try Context.init(self.container.allocator, self.container, req, res);
         ctx.action = action;
@@ -112,7 +109,6 @@ pub const Handler = struct {
     }
 
     pub fn dispatch(self: *Handler, action: Responder.Do(*Context), req: *httpz.Request, res: *httpz.Response) !void {
-        // Inbound bulkhead: reject (503) instead of queuing when at capacity.
         if (self.max_concurrent > 0) {
             const n = self.in_flight.fetchAdd(1, .monotonic);
             if (n >= self.max_concurrent) {
@@ -125,9 +121,9 @@ pub const Handler = struct {
             defer _ = self.in_flight.fetchSub(1, .monotonic);
         }
 
-        // RFC 10008: the `QUERY` method (safe, body-bearing) requires a
-        // Content-Type. Reject a missing one with 400 and an unsupported one
-        // with 415 before the handler runs.
+        // RFC 10008: the `QUERY` method is safe and can carry a body, but it
+        // requires a Content-Type. Reject a missing one with 400 and an
+        // unsupported one with 415 before the handler runs.
         if (std.mem.eql(u8, req.method_string, "QUERY")) {
             const ct = req.header("content-type");
             const supported = [_][]const u8{
@@ -161,16 +157,16 @@ pub const Handler = struct {
 
         const start = utils.nowMonotonic();
 
-        // Error recovery: an uncaught handler error is mapped by httpz to an
-        // abrupt connection close (httpz.zig:218). Catch it here and emit a
-        // structured 500 with the correlation id, and log it for observability.
-        // (A true Zig `@panic` is still unrecoverable by design — the mitigation
-        // is to return errors from handlers rather than panic; see ZIG_LEARNINGS.)
+        // An uncaught handler error makes httpz close the connection abruptly
+        // (httpz.zig:218). Catch it here and emit a structured 500 with the
+        // correlation id, and log it. A Zig `@panic` is still unrecoverable by
+        // design. Return errors from handlers instead of panicking (see
+        // ZIG_LEARNINGS).
         action(&ctx) catch |err| {
-            // Map the error to its HTTP status class instead of always 500, so 4xx
-            // client errors (bad/missing params, not-found, conflict, timeout) are
-            // reported correctly. The body stays generic so internal failure detail
-            // is never leaked to the client
+            // Map the error to its HTTP status class instead of always 500, so
+            // 4xx client errors (bad or missing params, not found, conflict,
+            // timeout) report correctly. Keep the body generic so internal
+            // detail never leaks to the client.
             const status = root.Error.statusForError(err);
             res.setStatus(status);
             res.content_type = .JSON;
@@ -189,7 +185,7 @@ pub const Handler = struct {
             ));
         };
 
-        // does not include middleware executions
+        // Duration excludes middleware execution.
         const duration: f32 = utils.elapsedMs(start);
 
         try self.metric(utils.elapsedSeconds(start), @tagName(req.method), res.status, req.url.path);
@@ -215,8 +211,8 @@ pub const Handler = struct {
 
         try res.json(.{ .message = "unauthorizated request!" }, .{});
 
-        // Collapse the path label so a scanner hammering random URLs can't create
-        // unbounded Prometheus series
+        // Collapse the path label so a scanner that hits random URLs cannot
+        // create unbounded Prometheus series.
         try self.metric(utils.elapsedSeconds(start), @tagName(req.method), res.status, "/_unauthorized");
 
         const access_log = try std.fmt.allocPrint(
@@ -242,8 +238,8 @@ pub const Handler = struct {
 
         try res.json(.{ .err = "route is not registered!" }, .{});
 
-        // Collapse the path label so a scanner hammering random URLs can't create
-        // unbounded Prometheus series
+        // Collapse the path label so a scanner that hits random URLs cannot
+        // create unbounded Prometheus series.
         try self.metric(utils.elapsedSeconds(start), @tagName(req.method), res.status, "/_not_found");
 
         const access_log = try std.fmt.allocPrint(
@@ -266,8 +262,9 @@ pub const Handler = struct {
         const cid = correlationId(req, res);
 
         var ctx = Context.init(req.arena, self.container, req, res) catch |init_err| {
-            // A failure while handling a failure must not recurse. Best-effort
-            // log only: if the arena is also exhausted there is nothing left to do.
+            // A failure while handling a failure must not recurse. Log
+            // best-effort only: if the arena is also exhausted, there is nothing
+            // left to do.
             const msg = std.fmt.allocPrint(
                 req.arena,
                 "context init failed in error path: {}",
@@ -278,7 +275,7 @@ pub const Handler = struct {
         };
         defer ctx.cleanup();
 
-        // Map the error to its status class. The body stays generic so internal
+        // Map the error to its status class. Keep the body generic so internal
         // failure detail never reaches the client.
         res.setStatus(root.Error.statusForError(err));
         res.content_type = .JSON;
@@ -286,8 +283,8 @@ pub const Handler = struct {
             \\ {"error": "something went wrong"}
         ;
 
-        // Error paths are a scanner target. A fixed label keeps random URLs
-        // from growing the metric label set without bound.
+        // Error paths are a scanner target. A fixed label keeps random URLs from
+        // growing the metric label set without bound.
         self.metric(
             utils.elapsedSeconds(start),
             @tagName(req.method),

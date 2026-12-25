@@ -16,7 +16,7 @@ pub fn main(init: std.process.Init) !void {
     const app = try App.new(allocator, init.io, init.environ_map);
 
     // Per-backend schema: only the active backend's migration (Cassandra CQL or
-    // Couchbase N1QL) is applied; the other is scoped out and skipped.
+    // Couchbase N1QL) is applied. The other is scoped out and skipped.
     try migrations.all(app);
     try app.runMigrations();
 
@@ -30,7 +30,7 @@ pub fn main(init: std.process.Init) !void {
 
     try app.run();
 
-    // Bail out if leak detected on load test
+    // Exit on leak detection after load tests.
     if (gpa.detectLeaks() > 0) {
         std.process.exit(1);
     }
@@ -60,8 +60,8 @@ pub fn index(ctx: *Context) !void {
     ;
 }
 
-/// Escape a value for embedding inside a single-quoted CQL string by doubling
-/// any literal single quote (Cassandra's only string quoting rule).
+/// Escapes a value for a single-quoted CQL string literal by doubling each
+/// single quote. That is Cassandra's only string-quoting rule.
 fn cqlLiteral(alloc: std.mem.Allocator, s: []const u8) ![]u8 {
     var out = std.array_list.Managed(u8).init(alloc);
     for (s) |c| {
@@ -179,9 +179,9 @@ fn notConfigured(ctx: *Context) void {
     ctx.response.json(.{ .message = "CASSANDRA_CONTACT_POINTS / CASSANDRA_KEYSPACE not configured" }, .{}) catch {};
 }
 
-/// Map a Couchbase upstream failure to an explicit error response. The datasource
-/// no longer logs; status + message live on `ctx.NoSQL.lastError()` and are
-/// surfaced here. Returns `true` when handled (response already written).
+/// Maps a Couchbase upstream failure to an explicit error response. The
+/// datasource does not log; status and message live on `ctx.NoSQL.lastError()`
+/// and are surfaced here. Returns `true` when handled (the response is written).
 fn nosqlUpstreamError(ctx: *Context, err: anyerror) bool {
     if (err != error.CouchbaseQueryFailed) return false;
     const detail = ctx.NoSQL.?.lastError() orelse return false;

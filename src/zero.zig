@@ -1,33 +1,32 @@
 pub const std = @import("std");
 pub const constants = @import("constants.zig");
 
-// Comptime feature flags, emitted by `build.zig` (-Dkafka / -Dduckdb). Lets a
-// build drop a subsystem (and its native library) entirely.
+// Comptime feature flags emitted by `build.zig` (-Dkafka / -Dduckdb). A build
+// can drop a subsystem (and its native library) entirely.
 pub const build_options = @import("build_options");
 
 // zero dependencies
 pub const zul = @import("zul");
 pub const pgz = @import("pg");
 pub const httpz = @import("httpz");
-// pub const metriks = @import("metricz");
 pub const rediz = @import("rediz");
 pub const zdt = @import("zdt");
 pub const mqttz = @import("mqttz");
 pub const jwt = @import("jwt");
 pub const natslib = @import("nats");
 
-// GraphQL parser (graphql-zig) + zero's executor engine (src/graphql.zig).
+// GraphQL parser (graphql-zig) and zero's executor engine (src/graphql.zig).
 pub const graphql = @import("graphql");
 pub const gql = @import("graphql.zig");
 
 // C declarations are generated at build time (translate-c Translator) and
-// exposed directly at the module root, C names unwrapped.
+// exposed at the module root with C names unwrapped.
 pub const rdkafka = if (build_options.kafka) @import("cimport") else struct {};
 pub const sqlitez = if (build_options.sqlite) @import("sqlite") else struct {};
 
 pub const protobuf = @import("protobuf");
 
-// Cross-platform system-info (zf). Powers the zsutil cpu/host/memory wrappers
+// Cross-platform system info (zf). Powers the zsutil cpu/host/memory wrappers
 // so examples like zero-stream run on macOS without reading /proc.
 pub const sysinfo = @import("zf");
 
@@ -144,7 +143,7 @@ pub const WSMiddleware = @import("mw/ws.zig");
 pub const WSClient = httpz.websocket.Conn;
 
 /// System OpenSSL-backed TLS layer (see `src/tls/openssl.zig`). Used by the
-/// MongoDB/Cassandra datasources, which wrap the `std.Io` reader/writer
+/// MongoDB and Cassandra datasources, which wrap the `std.Io` reader/writer
 /// interfaces it produces over the system OpenSSL library.
 pub const tlso = @import("tls/openssl.zig");
 

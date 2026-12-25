@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-# ---- builder ----
+# ---- builder stage ----
 FROM ubuntu:24.04 AS builder
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -9,7 +9,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         librdkafka-dev libssl-dev \
     && rm -rf /var/lib/apt/lists/*
 
-# Install Zig 0.17.0 (the single supported toolchain line).
+# Install Zig 0.17.0. This is the only supported toolchain.
 ARG ZIG_VERSION=0.17.0
 RUN curl -fSL "https://ziglang.org/download/${ZIG_VERSION}/zig-linux-x86_64-${ZIG_VERSION}.tar.xz" \
         -o /tmp/zig.tar.xz \
@@ -22,7 +22,7 @@ WORKDIR /src
 COPY . .
 RUN zig build --release=fast
 
-# ---- runtime ----
+# ---- runtime stage ----
 FROM debian:bookworm-slim AS runtime
 
 RUN apt-get update && apt-get install -y --no-install-recommends \

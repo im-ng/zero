@@ -4,10 +4,10 @@ const client = @import("cassandraClient.zig");
 
 /// Cassandra wide-column backend. Talks the native CQL binary protocol v4 via the
 /// self-contained `cassandraClient.zig` (no external driver dependency).
-/// Unlike `SQL`, this backend does not build statements. Callers pass a full
-/// CQL string to `get`/`put`/`delete`/`query`, so the query lives with the
-/// caller (the route handler), never in the datasource layer. The configured
-/// keyspace is `USE`d on connect, so statements need not qualify it.
+/// Unlike `SQL`, this backend does not build statements. Callers pass a full CQL
+/// string to `get`/`put`/`delete`/`query`, so the query lives with the caller
+/// (the route handler), never in the datasource layer. The configured keyspace is
+/// selected with `USE` on connect, so statements need not qualify it.
 pub const Cassandra = struct {
     conn: client.Connection,
 
@@ -23,8 +23,8 @@ pub const Cassandra = struct {
         tls_cert_file: ?[]const u8 = null,
         tls_key_file: ?[]const u8 = null,
     }) !*Cassandra {
-        // The connection owns `tls_ca_path`; dupe it so the config buffer's
-        // lifetime does not constrain the connection.
+        // The connection owns `tls_ca_path`; dup it so the config buffer lifetime
+        // does not constrain the connection.
         const tls_ca: ?[]u8 = if (opts.tls_ca_path) |p| try allocator.dupe(u8, p) else null;
         const tls_server_name: ?[]u8 = if (opts.tls_server_name) |p| try allocator.dupe(u8, p) else null;
         const tls_cert_file: ?[]u8 = if (opts.tls_cert_file) |p| try allocator.dupe(u8, p) else null;
@@ -48,7 +48,8 @@ pub const Cassandra = struct {
     }
 
     /// Run a SELECT-style `query` and return the first column of the first row,
-    /// owned by `ctx.allocator`, or `null` when no row matches. Caller frees.
+    /// owned by `ctx.allocator`, or `null` when no row matches. The caller frees
+    /// it.
     pub fn get(self: *Cassandra, ctx: *root.Context, statement: []const u8) !?[]const u8 {
         var res = try self.conn.query(statement);
         defer res.deinit();
@@ -81,7 +82,7 @@ pub const Cassandra = struct {
     }
 
     /// Run an arbitrary CQL `query` and return the rows as a JSON array, owned by
-    /// `ctx.allocator`. Caller frees.
+    /// `ctx.allocator`. The caller frees it.
     pub fn query(self: *Cassandra, ctx: *root.Context, statement: []const u8) ![]const u8 {
         var res = try self.conn.query(statement);
         defer res.deinit();

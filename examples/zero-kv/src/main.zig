@@ -14,9 +14,9 @@ pub fn main(init: std.process.Init) !void {
 
     const app = try App.new(allocator, init.io, init.environ_map);
 
-    // Register KV backends conditionally: each wires only when its env is set,
-    // so the example runs with the always-available memory store and lights up
-    // sqlite / redis / nats as they become available.
+    // Register KV backends conditionally. Each wires only when its env is set, so
+    // the example runs with the always-available memory store and adds sqlite,
+    // redis, or nats when available.
     registerStores(app) catch |err| {
         app.container.log.err("kv store registration issue");
         app.container.log.any(err);
@@ -34,7 +34,7 @@ pub fn main(init: std.process.Init) !void {
     }
 }
 
-/// Wire the memory store (always available) plus any backend whose env is
+/// Wires the memory store (always available) plus any backend whose env is
 /// present. `app.addKVStore` fails when the backing service is missing, so each
 /// optional backend is guarded by its config key. The first store (memory)
 /// becomes the default `ctx.KV`.
@@ -110,7 +110,7 @@ pub fn getKey(ctx: *Context) !void {
     if (value) |v| {
         defer ctx.allocator.free(v);
         // Copy the owned value into the response buffer, then free it. Assigning
-        // `body = v` directly would dangle once `v` is freed before the write.
+        // `body = v` directly would dangle after `v` is freed before the write.
         ctx.response.content_type = .TEXT;
         try ctx.response.writer().writeAll(v);
     } else {

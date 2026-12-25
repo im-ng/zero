@@ -5,7 +5,7 @@ const generator = @import("migration/generator.zig");
 pub fn run(args: std.process.Args, io: std.Io) !void {
     var it = std.process.Args.Iterator.init(args);
 
-    // Skip argv[0] (program name).
+    // Skip argv[0], the program name.
     _ = it.next();
 
     const cmd = it.next() orelse {

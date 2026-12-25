@@ -9,8 +9,6 @@ pub fn Do(comptime ActionContext: type) type {
     return *const fn (ActionContext) anyerror!void;
 }
 
-// ===================== Tests =====================
-
 test "Do void type returns no-arg function pointer" {
     const Fn = Do(void);
     try std.testing.expect(Fn == *const fn () anyerror!void);

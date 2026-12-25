@@ -3,7 +3,7 @@ const root = @import("zero.zig");
 const external = @import("cronz");
 
 // cronz keeps its Cronz type private. Infer it from the constructor so this
-// adapter does not depend on the type being re-exported.
+// adapter does not need the type to be re-exported.
 const ExternalCronz = @typeInfo(
     @TypeOf(external.create_without_signals(undefined, undefined)),
 ).error_union.payload;
@@ -11,7 +11,7 @@ const ExternalCronz = @typeInfo(
 const Cronz = @This();
 const Self = @This();
 
-/// Set before a job's hook runs. Read-only for consumers.
+/// Set before a job hook runs. Consumers must treat it as read-only.
 pub var current_job_name: ?[]const u8 = null;
 
 const Slot = struct {
@@ -34,7 +34,7 @@ pub fn create(container: *root.container) !*Cronz {
     c.slots = std.array_list.Managed(*Slot).init(container.bootstrap);
     // Jobs must never receive an undefined response. The bootstrap arena owns it.
     c.response = try root.context.makeSyntheticResponse(container.bootstrap);
-    // zero owns SIGINT/SIGTERM shutdown in App.run, so cronz must not install
+    // zero owns SIGINT and SIGTERM shutdown in App.run, so cronz must not install
     // its own handlers over them.
     c.scheduler = try external.create_without_signals(container.allocator, container.io);
 
@@ -62,7 +62,7 @@ pub fn addCron(
         @ptrCast(slot),
         runHook,
     ) catch |err| {
-        // A bad schedule was logged by addCron before this change too.
+        // A bad schedule was also logged by addCron before this change.
         self.container.log.any(err);
         return;
     };
@@ -83,7 +83,7 @@ pub fn addCron(
 }
 
 /// One trampoline serves every job. cronz passes each job's Slot as userdata,
-/// so a hook still receives a fresh Context with its own child arena.
+/// so a hook receives a fresh Context with its own child arena.
 fn runHook(userdata: ?*anyopaque) anyerror!void {
     const slot: *Slot = @ptrCast(@alignCast(userdata.?));
     const container = slot.container;
@@ -124,7 +124,7 @@ fn runHook(userdata: ?*anyopaque) anyerror!void {
 
     if (!ok) {
         container.log.err("cron job failed after retries");
-        // cronz logs the error too; returning it suppresses its success line.
+        // cronz logs the error too. Return it to suppress the cronz success line.
         return error.CronJobFailed;
     }
 
@@ -146,8 +146,8 @@ pub fn stop(self: *Self) void {
 }
 
 pub fn destroy(self: *Self) void {
-    // Stops, joins and frees the external scheduler and its jobs. The adapter
-    // itself, its slots and the synthetic response live in the bootstrap arena.
+    // Stop, join and free the external scheduler and its jobs. The adapter, its
+    // slots and the synthetic response live in the bootstrap arena.
     self.scheduler.destroy();
     self.slots.deinit();
 }

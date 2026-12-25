@@ -30,9 +30,9 @@ pub const OutboundAuth = struct {
     apiKey: ?ApiKeyConfig = null,
     oauth: ?OAuthConfig = null,
 
-    /// Build the static auth header (name + value) for a request. OAuth is excluded
-    /// here because its token must be fetched at request time; the client handles it
-    /// via its token cache. Returns `null` when no header should be attached.
+    /// Builds the static auth header (name and value) for a request. OAuth is
+    /// excluded because its token must be fetched per request; the client
+    /// handles it via its token cache. Returns `null` when no header applies.
     pub fn buildHeader(self: OutboundAuth, allocator: std.mem.Allocator) !?struct { name: []const u8, value: []const u8 } {
         return switch (self.mode) {
             .none => null,
@@ -66,8 +66,6 @@ pub const OutboundAuth = struct {
         };
     }
 };
-
-// ===================== Tests =====================
 
 test "buildHeader basic encodes credentials" {
     const auth = OutboundAuth{ .mode = .basic, .basic = .{ .username = "user", .password = "pass" } };

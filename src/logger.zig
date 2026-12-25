@@ -7,19 +7,19 @@ const otel = root.otel;
 
 var mutex: std.Io.Mutex = .init;
 
-/// When true, log lines are emitted as JSON (`{"ts":...,"level":...,"msg":...}`)
-/// instead of the default colorized text. Controlled by `LOG_FORMAT=json`.
+/// When true, emit log lines as JSON (`{"ts":...,"level":...,"msg":...}`)
+/// instead of colorized text. Set by `LOG_FORMAT=json`.
 var json_format: bool = false;
 
-/// When true, the OpenTelemetry log body is the JSON line (same shape as the
-/// console JSON output) rather than the clean plaintext message. Controlled by
-/// `OTEL_LOG_JSON=true` (see `app.zig`).
+/// When true, the OpenTelemetry log body is the JSON line (same shape as console
+/// JSON output), not the plaintext message. Set by `OTEL_LOG_JSON=true`
+/// (see `app.zig`).
 var otel_json: bool = false;
 
 allocator: std.mem.Allocator,
 logLevel: u8 = undefined,
 
-/// Formats `value` into `buf`, using `{s}` for string-like values and `{any}`
+/// Format `value` into `buf` with `{s}` for string-like values and `{any}`
 /// otherwise, so non-string payloads (e.g. structs) still serialize in JSON mode.
 fn formatArg(buf: []u8, value: anytype) []const u8 {
     const T = @TypeOf(value);
@@ -35,9 +35,9 @@ fn formatArg(buf: []u8, value: anytype) []const u8 {
     return std.fmt.bufPrint(buf, "{any}", .{value}) catch "";
 }
 
-/// Minimal sink that appends (with JSON-string escaping) into a fixed buffer.
-/// Lets us render the JSON log line into a stack buffer that both the console
-/// writer and the OpenTelemetry body can share.
+/// Minimal sink that appends to a fixed buffer with JSON-string escaping.
+/// It renders the JSON line into a stack buffer shared by the console writer
+/// and the OpenTelemetry body.
 const JsonSink = struct {
     buf: []u8,
     len: usize,
@@ -61,11 +61,11 @@ const JsonSink = struct {
     }
 };
 
-/// Masks credential material in a log line so secrets never reach stdout/OTel.
-/// Handles `Basic `/`Bearer ` tokens, `Authorization:`/`x-api-key:` headers, and
-/// `key=value` pairs for common secret keys. Returns a slice of `out` (caller must
-/// provide a buffer at least as large as `src`). Masking only shortens, so `out`
-/// never overflows.
+/// Mask credential material so secrets never reach stdout or OTel. Handles
+/// `Basic `/`Bearer ` tokens, `Authorization:`/`x-api-key:` headers, and
+/// `key=value` pairs for common secret keys. Returns a slice of `out`; the caller
+/// must provide a buffer at least as large as `src`. Masking only shortens the
+/// text, so `out` never overflows.
 fn redactInto(src: []const u8, out: []u8) []const u8 {
     var o: usize = 0;
     var i: usize = 0;
@@ -143,9 +143,9 @@ fn skipToken(src: []const u8, i: usize, o: *usize, out: []u8) usize {
     return j;
 }
 
-/// After a header prefix like `Authorization:` / `x-api-key:`, skip the optional
-/// leading whitespace and an optional `Basic `/`Bearer ` scheme word, then mask the
-/// remaining credential token.
+/// After a header prefix like `Authorization:` or `x-api-key:`, skip optional
+/// leading whitespace and an optional `Basic ` or `Bearer ` scheme word, then
+/// mask the remaining credential token.
 fn skipLeadingSpaceAndScheme(src: []const u8, i: usize, o: *usize, out: []u8) usize {
     var j = i;
     while (j < src.len and (src[j] == ' ' or src[j] == '\t')) : (j += 1) {}
@@ -179,14 +179,14 @@ pub fn custom(
     var msg_buf: [2048]u8 = undefined;
     const msg = std.fmt.bufPrint(&msg_buf, format, args) catch "log format error";
 
-    // Clean message for the OTel body: framework log helpers bake ANSI colors and
-    // a "[ts]" prefix into `format`, so for those calls the real message is args[1].
-    // App-level logs (no message arg) fall back to the raw message.
+    // Clean message for the OTel body. Framework log helpers bake ANSI colors and
+    // a "[ts]" prefix into `format`, so for those calls the real message is
+    // args[1]. App-level logs (no message arg) fall back to the raw message.
     var m_buf: [2048]u8 = undefined;
     const clean_msg = if (args.len >= 2) formatArg(&m_buf, args[1]) else msg;
 
-    // The JSON line is built lazily — only when console json_format is on or an
-    // OTel JSON body is requested. This avoids an ~8KB format per log line when
+    // Build the JSON line lazily, only when console json_format is on or an OTel
+    // JSON body is requested. This avoids an ~8KB format per log line when
     // neither applies.
     var json_buf: [8192]u8 = undefined;
     var json_slice: []const u8 = "";
@@ -234,9 +234,9 @@ pub fn custom(
         json_slice = sink.buf[0..sink.len];
     }
 
-    // Console output: serialized through the global logger mutex so stdout writes
-    // don't interleave. The OTel enqueue runs AFTER the lock is released (below),
-    // so logging no longer serializes on the export path under concurrency.
+    // Serialize console output through the global logger mutex so stdout writes do
+    // not interleave. OTel enqueue runs after the lock is released (below), so
+    // logging does not serialize on the export path under concurrency.
     {
         mutex.lockUncancelable(utils.io);
         defer mutex.unlock(utils.io);
@@ -247,11 +247,12 @@ pub fn custom(
         }
     }
 
-    // Parallel OpenTelemetry log export (no-op when OTel is disabled / no endpoint).
-    // Runs OUTSIDE the global logger mutex: the SDK clones the body into its own
-    // arena, so these stack slices are safe after the lock is released, and we
-    // avoid serializing every log line through the OTel enqueue. Default body is
-    // the clean message; OTEL_LOG_JSON=true streams the JSON line.
+    // Parallel OpenTelemetry log export (no-op when OTel is disabled or has no
+    // endpoint). It runs outside the global logger mutex: the SDK clones the body
+    // into its own arena, so these stack slices are safe after the lock is
+    // released. This avoids serializing every log line through the OTel enqueue.
+    // The default body is the clean message; OTEL_LOG_JSON=true streams the JSON
+    // line.
     if (otel.logsEnabled()) {
         var otel_buf: [4096]u8 = undefined;
         const lvl = @tagName(level);
@@ -282,14 +283,14 @@ pub fn create(allocator: std.mem.Allocator) !*logger {
     return l;
 }
 
-/// Enables (`true`) or disables (`false`) JSON structured log output. Driven by
-/// the `LOG_FORMAT=json` app config (see `app.zig`).
+/// Enable (`true`) or disable (`false`) JSON structured log output. Set by the
+/// `LOG_FORMAT=json` app config (see `app.zig`).
 pub fn setJsonFormat(enabled: bool) void {
     json_format = enabled;
 }
 
-/// Enables (`true`) or disables (`false`) JSON as the OpenTelemetry log body.
-/// Driven by the `OTEL_LOG_JSON=true` app config (see `app.zig`).
+/// Enable (`true`) or disable (`false`) JSON as the OpenTelemetry log body.
+/// Set by the `OTEL_LOG_JSON=true` app config (see `app.zig`).
 pub fn setOtelJsonFormat(enabled: bool) void {
     otel_json = enabled;
 }
@@ -430,8 +431,6 @@ pub fn Fatal(self: *Self, _: std.mem.Allocator, message: []const u8) void {
 
     std.log.err(errFormat, .{ ts, message });
 }
-
-// ===================== Tests =====================
 
 test "redactInto masks credential tokens and secret key=value pairs" {
     var buf: [256]u8 = undefined;

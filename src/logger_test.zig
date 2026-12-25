@@ -1,9 +1,9 @@
 const std = @import("std");
 const logger = @import("logger.zig");
 
-// Tests for logger.zig (501 lines) split out so the source file stays free of
-// test code. Only tests reachable through `pub` symbols live here: the
-// `redactInto` test stays in logger.zig because that helper is file-private.
+// Tests for logger.zig split out so the source file stays free of test code.
+// Only tests that use `pub` symbols live here. The `redactInto` test stays in
+// logger.zig because that helper is file-private.
 
 test "create returns logger with default logLevel 1" {
     const allocator = std.testing.allocator;
