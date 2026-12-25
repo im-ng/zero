@@ -7,7 +7,7 @@
 # apk provides the musl-built rdkafka and openssl shared libraries.
 # The repo's Alpine libduckdb.so file is copied into the image.
 # ----------------------------------------------------------------------------
-FROM gitea.pi/ng/alpine:3.24 AS builder
+FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS builder
 
 LABEL maintainer="im-ng"
 LABEL description="Build zero-basic (zig 0.16.0, musl) and ship a minimal alpine runtime image"
@@ -50,7 +50,7 @@ RUN zig build -Dcpu=baseline --release=safe --summary all
 # Stage 2: runtime
 # Use a minimal Alpine image with only the shared libraries the binary needs at runtime.
 # ----------------------------------------------------------------------------
-FROM gitea.pi/ng/alpine:3.24
+FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
 
 LABEL maintainer="im-ng"
 LABEL description="zero-basic runtime (musl)"

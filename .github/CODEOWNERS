@@ -1,5 +1,5 @@
 # CODEOWNERS defines who can approve merges and cut releases for zero.
 #
-# Replace the placeholder team handle below with the real maintainer or team
-# (for example, a GitHub team with merge and release rights). Until then, the
-# repo owner owns every path by default.
+# The maintainer owns every path by default. Replace or extend this rule with
+# a team handle when additional maintainers join.
+* @im-ng

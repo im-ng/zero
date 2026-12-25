@@ -1,4 +1,4 @@
-FROM gitea.pi/ng/debian:trixie-slim
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 LABEL maintainer="im-ng"
 LABEL description="Base image to run zero framework apps"
 LABEL version="1.0.0"
