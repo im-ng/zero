@@ -121,11 +121,18 @@ jobs:
           ls -la assets
 
       - name: Attest release artifacts
+        id: attest
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: |
             assets/*.tar.gz
             assets/final-sbom.json
+
+      - name: Stage attestation bundle as a release asset
+        # Scorecard's Signed-Releases check looks for a recognised signature
+        # file on the release. Attaching the bundle also lets offline
+        # verification work with `gh attestation verify --bundle`.
+        run: cp "${{ steps.attest.outputs.bundle-path }}" assets/zero-release.sigstore.json
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2

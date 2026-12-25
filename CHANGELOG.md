@@ -16,8 +16,13 @@ CPU (the v0.5.4 binaries crashed with SIGILL on CPUs without AVX-512).
 - **Release pipeline** — least-privilege workflow permissions; every action
   pinned to a commit SHA and the zero-kcov images to digests; OpenSSF
   Scorecard workflow + README badge; Sigstore attestations on the release
-  artifacts (`gh attestation verify`); manual tag-input dispatch; default
+  artifacts (`gh attestation verify`), with the bundle attached as
+  `zero-release.sigstore.json`; manual tag-input dispatch; default
   `GITHUB_TOKEN` (long-lived PAT dropped).
+- **Supply-chain hardening** — Docker base and service images pinned by
+  digest; Dependabot tracks GitHub Actions and Docker; CodeQL scans the
+  workflows; `.github/CODEOWNERS` assigns the maintainer as default owner;
+  unused SBOM tools were removed from the CI image Dockerfile.
 - **Context safety** — `getPublisher`/`getSubscriber` return
   `error.PubSubNotConfigured` instead of a bare return in a non-void
   function; `getUsername`/`getAuthClaims`/`getAuthKey` share one

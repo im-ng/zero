@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # ---- builder stage ----
-FROM ubuntu:24.04 AS builder
+FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 AS builder
 
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -23,7 +23,7 @@ COPY . .
 RUN zig build --release=fast
 
 # ---- runtime stage ----
-FROM debian:bookworm-slim AS runtime
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS runtime
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates librdkafka1 libssl3 \

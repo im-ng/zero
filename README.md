@@ -169,8 +169,9 @@ Zero 0.5.5-rc1 is a release candidate for the 0.5.5 line and requires Zig
 
 - **Portable release binary**: The `zero` CLI has its own root module and
   links libc only. The release build pins `-Dtarget=<target> -Dcpu=baseline`.
-  Release artifacts receive Sigstore attestations; actions and kcov images are
-  pinned to commits and digests.
+  Release artifacts receive Sigstore attestations and ship a
+  `zero-release.sigstore.json` bundle; actions, base images, and kcov images
+  are pinned to commits and digests.
 
 - **Build and optional SQLite**: `build_common.zig` resolves all dependency
   wiring and passes the target and optimize mode to each dependency.

@@ -25,7 +25,7 @@ jobs:
 
     services:
       postgres:
-        image: postgres:16
+        image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -38,7 +38,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
       redis:
-        image: redis:7
+        image: redis:7@sha256:19f8c410eb398a34e767a57c9fd37cb9fb6e8c7b34439db8e8b856d861c10669
         ports:
           - 6379:6379
         options: >-
@@ -47,7 +47,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
       cassandra:
-        image: cassandra:4
+        image: cassandra:4@sha256:14f47a2ca3accdf9732342c5da22b53ca083830fcb56b6f5a5ceaec49453b789
         ports:
           - 9042:9042
         options: >-
@@ -56,7 +56,7 @@ jobs:
           --health-timeout 10s
           --health-retries 20
       mysql:
-        image: mysql:8
+        image: mysql:8@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea
         env:
           MYSQL_ROOT_PASSWORD: password
           MYSQL_DATABASE: test
