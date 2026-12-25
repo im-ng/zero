@@ -5,15 +5,15 @@ const httpz = root.httpz;
 const Context = root.Context;
 const utils = root.utils;
 
-/// Byte-counting allocator used by the memory-validation harness (canonical
-/// definition lives in `src/bench/allocCount.zig` so the bench alloc-probe and
-/// the test suite share one implementation).
+/// Byte-counting allocator for the memory-validation harness. The canonical
+/// definition is in `src/bench/allocCount.zig`, so the bench alloc-probe and the
+/// test suite share one implementation.
 pub const CountingAllocator = @import("../bench/allocCount.zig").CountingAllocator;
 
-/// Minimal container whose optional backend fields are null so Context.init
-/// takes no branch that dereferences a missing client. The allocator used here
-/// is the counting allocator under test (so leaks from container.allocator are
-/// observed), but otherwise the container is inert.
+/// Minimal container with null optional backend fields, so Context.init never
+/// dereferences a missing client. The allocator is the counting allocator under
+/// test, so leaks from container.allocator are observed. Otherwise the container
+/// is inert.
 fn mockContainer(allocator: std.mem.Allocator) root.container {
     return root.container{
         .allocator = allocator,
@@ -36,18 +36,16 @@ fn mockContainer(allocator: std.mem.Allocator) root.container {
     };
 }
 
-// ===================== Tests =====================
-
-// HTTP flow: Context.allocator is set to the per-request req.arena, which
-// httpz resets (deinit) after every request. Allocations made during the
-// request via ctx.allocator must therefore return to baseline.
+// HTTP flow: Context.allocator is set to the per-request req.arena, which httpz
+// resets after every request. Allocations made through ctx.allocator during the
+// request must therefore return to baseline.
 test "http request context reclaims all allocations via req.arena" {
     var da = std.heap.DebugAllocator(.{}){};
     var ca = CountingAllocator.init(da.allocator());
     const alloc = ca.allocator();
     var c = mockContainer(alloc);
-    // httpz.testing builds a fully-valid Request/Response (the uninitialized
-    // `undefined` pair crashed in Context.init when it read req.header()).
+    // httpz.testing builds a valid Request/Response pair. An uninitialized
+    // `undefined` pair crashed in Context.init when it read req.header().
     const config = httpz.Config{};
     var t = httpz.testing.init(config);
     defer t.deinit();
@@ -71,9 +69,9 @@ test "http request context reclaims all allocations via req.arena" {
     try std.testing.expect(ca.outstanding() == 0);
 }
 
-// Cron flow: each job execution builds a fresh child ArenaAllocator
-// (prepareChildAllocator) and destroys it after the job returns
-// (destroyChildAllocator). Allocations via ctx.allocator must return to baseline.
+// Cron flow: each job execution builds a fresh child ArenaAllocator and destroys
+// it after the job returns. Allocations through ctx.allocator must return to
+// baseline.
 test "cron job context reclaims all allocations via per-job child arena" {
     var da = std.heap.DebugAllocator(.{}){};
     var ca = CountingAllocator.init(da.allocator());
@@ -102,14 +100,12 @@ test "cron job context reclaims all allocations via per-job child arena" {
     try std.testing.expect(ca.outstanding() == 0);
 }
 
-// Pub/sub flow re-verification (after the fix). The per-message leak was the
-// logger timestamp: utils.timestampz allocates and never frees, and the
-// backends call the logger on the message path with the long-lived
-// container.allocator. The applied fix adds `defer allocator.free(timestamp)`
-// to the uppercase logger methods (Debug/Info/Any/Warn/Err/Fatal), and the
-// backends now route message-path logging through log.Any(container.allocator, err).
-// We exercise exactly that path and assert no net growth. A GeneralPurposeAllocator
-// backs the counter so the one-time logger struct frees cleanly too.
+// Pub/sub message-path regression test. The former per-message leak was the
+// logger timestamp: utils.timestampz allocates without freeing, and backends
+// logged on the message path with the long-lived container.allocator. The logger
+// now frees its timestamp in each uppercase method (Debug/Info/Any/Warn/Err/
+// Fatal). This test drives log.Any and asserts no net growth. A DebugAllocator
+// backs the counter so the one-time logger struct also frees cleanly.
 test "pubsub message path reclaims per-message allocations (no surge)" {
     var da = std.heap.DebugAllocator(.{}){};
     const backing = da.allocator();
@@ -120,12 +116,12 @@ test "pubsub message path reclaims per-message allocations (no surge)" {
     const N: usize = 5000;
     var i: usize = 0;
     while (i < N) : (i += 1) {
-        // Mirrors the fixed per-message path: src/pubsub/* call
-        // log.Any(container.allocator, err) -> timestampz free'd via defer.
+        // Mirror the per-message path: src/pubsub/* calls
+        // log.Any(container.allocator, err), and timestampz is freed via defer.
         log.Any(alloc, error.ValidationFailed);
     }
 
-    // Free the logger before measuring so only leaked (unfreed) bytes remain.
+    // Free the logger before measuring so only unfreed leaked bytes remain.
     log.deinit();
 
     try std.testing.expect(ca.outstanding() == 0);

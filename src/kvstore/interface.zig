@@ -1,5 +1,6 @@
 const std = @import("std");
 const root = @import("../zero.zig");
+const build_options = @import("build_options");
 const service = root.circuit_breaker;
 
 /// Backend implementations available through the `KVStore` interface.
@@ -12,19 +13,18 @@ pub const Backend = enum {
 
 /// Options used when registering a store via `App.addKVStore`.
 pub const Options = struct {
-    /// Bucket name for `nats_kv`. Ignored by other backends.
+    /// Bucket name for `nats_kv`. Other backends ignore it.
     bucket: []const u8 = "",
 };
 
-/// Unified, type-erased KV store handle. Mirrors `root.Datasource` so a caller
-/// can use `get`/`set`/`delete`/`exists`/`expire` without knowing the backend.
-/// Returned slices from `get` are allocated with `ctx.allocator` and owned by
-/// the caller (free with `ctx.allocator.free`).
+/// Unified, type-erased KV store handle. Like `root.Datasource`, it lets callers
+/// use `get`/`set`/`delete`/`exists`/`expire` without knowing the backend.
+/// `get` returns slices allocated with `ctx.allocator`; the caller must free them.
 pub const KVStore = struct {
     ptr: *anyopaque,
     backend: Backend,
-    /// Optional circuit breaker guarding all backend calls. When `null`, calls
-    /// pass straight through. Enable via `CACHE_CIRCUIT_BREAKER_ENABLE`.
+    /// Optional circuit breaker for all backend calls. When `null`, calls pass
+    /// through. Enable it with `CACHE_CIRCUIT_BREAKER_ENABLE`.
     breaker: ?service.CircuitBreaker = null,
 
     pub fn init(ptr: anytype, backend: Backend, breaker: ?service.CircuitBreaker) KVStore {
@@ -35,16 +35,16 @@ pub const KVStore = struct {
         };
     }
 
-    /// Frees the backend impl and the type-erased `KVStore` wrapper. Both were
-    /// allocated from `container.allocator` in `build`. The backend's owned
-    /// resources (e.g. `KVMemory` map entries) are released by the backend deinit;
-    /// borrowed handles (`rediz.Client`, `*SQLite`, NATS `KeyValue`) are not.
+    /// Free the backend impl and the type-erased wrapper. Both come from
+    /// `container.allocator` in `build`. The backend deinit releases owned
+    /// resources (for example, `KVMemory` map entries) but not borrowed handles
+    /// (`rediz.Client`, `*SQLite`, NATS `KeyValue`).
     pub fn deinit(self: *KVStore, allocator: std.mem.Allocator) void {
         switch (self.backend) {
             .redis => @as(*redis.KVRedis, @ptrCast(@alignCast(self.ptr))).deinit(allocator),
             .nats_kv => @as(*natskv.KVNats, @ptrCast(@alignCast(self.ptr))).deinit(allocator),
             .memory => @as(*memory.KVMemory, @ptrCast(@alignCast(self.ptr))).deinit(),
-            .sqlite => @as(*sqlite.KVSQLite, @ptrCast(@alignCast(self.ptr))).deinit(allocator),
+            .sqlite => if (comptime build_options.sqlite) @as(*sqlite.KVSQLite, @ptrCast(@alignCast(self.ptr))).deinit(allocator) else unreachable,
         }
         allocator.destroy(self);
     }
@@ -55,7 +55,7 @@ pub const KVStore = struct {
             .redis => @as(*redis.KVRedis, @ptrCast(@alignCast(self.ptr))).get(ctx, key),
             .nats_kv => @as(*natskv.KVNats, @ptrCast(@alignCast(self.ptr))).get(ctx, key),
             .memory => @as(*memory.KVMemory, @ptrCast(@alignCast(self.ptr))).get(ctx, key),
-            .sqlite => @as(*sqlite.KVSQLite, @ptrCast(@alignCast(self.ptr))).get(ctx, key),
+            .sqlite => if (comptime build_options.sqlite) @as(*sqlite.KVSQLite, @ptrCast(@alignCast(self.ptr))).get(ctx, key) else unreachable,
         } catch |e| {
             if (self.breaker) |*b| {
                 b.recordFailure();
@@ -74,7 +74,7 @@ pub const KVStore = struct {
             .redis => @as(*redis.KVRedis, @ptrCast(@alignCast(self.ptr))).set(ctx, key, value),
             .nats_kv => @as(*natskv.KVNats, @ptrCast(@alignCast(self.ptr))).set(ctx, key, value),
             .memory => @as(*memory.KVMemory, @ptrCast(@alignCast(self.ptr))).set(ctx, key, value),
-            .sqlite => @as(*sqlite.KVSQLite, @ptrCast(@alignCast(self.ptr))).set(ctx, key, value),
+            .sqlite => if (comptime build_options.sqlite) @as(*sqlite.KVSQLite, @ptrCast(@alignCast(self.ptr))).set(ctx, key, value) else unreachable,
         }) catch |e| {
             if (self.breaker) |*b| {
                 b.recordFailure();
@@ -92,7 +92,7 @@ pub const KVStore = struct {
             .redis => @as(*redis.KVRedis, @ptrCast(@alignCast(self.ptr))).delete(ctx, key),
             .nats_kv => @as(*natskv.KVNats, @ptrCast(@alignCast(self.ptr))).delete(ctx, key),
             .memory => @as(*memory.KVMemory, @ptrCast(@alignCast(self.ptr))).delete(ctx, key),
-            .sqlite => @as(*sqlite.KVSQLite, @ptrCast(@alignCast(self.ptr))).delete(ctx, key),
+            .sqlite => if (comptime build_options.sqlite) @as(*sqlite.KVSQLite, @ptrCast(@alignCast(self.ptr))).delete(ctx, key) else unreachable,
         }) catch |e| {
             if (self.breaker) |*b| {
                 b.recordFailure();
@@ -110,7 +110,7 @@ pub const KVStore = struct {
             .redis => @as(*redis.KVRedis, @ptrCast(@alignCast(self.ptr))).exists(ctx, key),
             .nats_kv => @as(*natskv.KVNats, @ptrCast(@alignCast(self.ptr))).exists(ctx, key),
             .memory => @as(*memory.KVMemory, @ptrCast(@alignCast(self.ptr))).exists(ctx, key),
-            .sqlite => @as(*sqlite.KVSQLite, @ptrCast(@alignCast(self.ptr))).exists(ctx, key),
+            .sqlite => if (comptime build_options.sqlite) @as(*sqlite.KVSQLite, @ptrCast(@alignCast(self.ptr))).exists(ctx, key) else unreachable,
         } catch |e| {
             if (self.breaker) |*b| {
                 b.recordFailure();
@@ -129,7 +129,7 @@ pub const KVStore = struct {
             .redis => @as(*redis.KVRedis, @ptrCast(@alignCast(self.ptr))).expire(ctx, key, ms),
             .nats_kv => @as(*natskv.KVNats, @ptrCast(@alignCast(self.ptr))).expire(ctx, key, ms),
             .memory => @as(*memory.KVMemory, @ptrCast(@alignCast(self.ptr))).expire(ctx, key, ms),
-            .sqlite => @as(*sqlite.KVSQLite, @ptrCast(@alignCast(self.ptr))).expire(ctx, key, ms),
+            .sqlite => if (comptime build_options.sqlite) @as(*sqlite.KVSQLite, @ptrCast(@alignCast(self.ptr))).expire(ctx, key, ms) else unreachable,
         }) catch |e| {
             if (self.breaker) |*b| {
                 b.recordFailure();
@@ -142,15 +142,14 @@ pub const KVStore = struct {
     }
 };
 
-/// Construct a backend instance from the container's configured connections and
-/// wrap it in a type-erased `KVStore`. The returned handle is owned by the
-/// caller (typically `container.kvStores`).
+/// Build a backend from container connections and wrap it in a type-erased
+/// `KVStore`. The caller owns the returned handle (usually `container.kvStores`).
 pub fn build(container: *root.container, backend: Backend, opts: Options) !*KVStore {
     const store = try container.allocator.create(KVStore);
     errdefer container.allocator.destroy(store);
 
-    // Optional circuit breaker guarding cache operations (fails fast when the
-    // backend is unhealthy). Opt-in via CACHE_CIRCUIT_BREAKER_ENABLE.
+    // Optional circuit breaker for cache operations. It fails fast when the
+    // backend is unhealthy. Opt in with CACHE_CIRCUIT_BREAKER_ENABLE.
     const breaker: ?service.CircuitBreaker = if (container.config.getAsBool("CACHE_CIRCUIT_BREAKER_ENABLE"))
         service.CircuitBreaker.init(.{})
     else
@@ -177,6 +176,7 @@ pub fn build(container: *root.container, backend: Backend, opts: Options) !*KVSt
             store.* = KVStore.init(b, .nats_kv, breaker);
         },
         .sqlite => {
+            if (comptime !build_options.sqlite) return error.FeatureDisabled;
             if (container.SQLite == null) return error.SQLiteNotConfigured;
             const b = try container.allocator.create(sqlite.KVSQLite);
             b.* = .{ .db = container.SQLite.?, .allocator = container.allocator };
@@ -189,4 +189,4 @@ pub fn build(container: *root.container, backend: Backend, opts: Options) !*KVSt
 pub const redis = @import("redis.zig");
 pub const natskv = @import("natskv.zig");
 pub const memory = @import("memory.zig");
-pub const sqlite = @import("sqlite.zig");
+pub const sqlite = if (build_options.sqlite) @import("sqlite.zig") else struct {};

@@ -1,7 +1,7 @@
 .{
     .name = .zerogcs,
     .version = "0.0.1",
-    .fingerprint = 0x8232cd2dd1d0a1bb,
+    .fingerprint = 0xa75e5f4f9e702347,
     .minimum_zig_version = "0.16.0",
     .dependencies = .{
         .zero = .{ .path = "../../." },

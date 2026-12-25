@@ -2,47 +2,46 @@ const std = @import("std");
 const root = @import("../../zero.zig");
 const tlso = root.tlso;
 
-// Pure-Zig MySQL / MariaDB client (text protocol). Supports both
-// `mysql_native_password` (SHA1) and `caching_sha2_password` (SHA256 fast-auth;
-// full-auth as cleartext over TLS, or RSA-OAEP over a plain socket via the
-// server's public key) so it works against MySQL 8.0+ defaults with and
-// without TLS. No native driver or C library is required.
+// Pure-Zig MySQL / MariaDB client (text protocol). Supports
+// `mysql_native_password` (SHA1) and `caching_sha2_password` (SHA256 fast auth;
+// full auth as cleartext over TLS, or RSA-OAEP over a plain socket with the
+// server's public key). It works against MySQL 8.0+ defaults with and without
+// TLS. No native driver or C library is required.
 // Two layers:
-//   * `Connection` — one TCP socket (optionally upgraded to TLS via the
-//     framework's OpenSSL layer `tlso`) speaking the COM_QUERY text protocol, with
-//     reflection-based row decode, basic transactions, lastInsertRowID and
+//   * `Connection`: one TCP socket (optionally upgraded to TLS via the
+//     framework's OpenSSL layer `tlso`) that speaks the COM_QUERY text protocol,
+//     with reflection-based row decode, basic transactions, lastInsertRowID, and
 //     rowsAffected. This is the unit of a connection pool.
-//   * `MySQL` — a thread-safe connection pool AND a per-request session. The
-//     same struct serves both roles (mirroring the Postgres `SQL` wrapper):
-//     when `conn == null` and `pool == null` it is the top-level pool; when
+//   * `MySQL`: a thread-safe connection pool and a per-request session. One
+//     struct serves both roles (mirroring the Postgres `SQL` wrapper): with
+//     `conn == null` and `pool == null` it is the top-level pool; with
 //     `conn != null` and `pool != null` it is a borrowed session that pins one
-//     connection for a transaction. `ctx.SQL` for MySQL is a per-request
+//     connection for a transaction. For MySQL, `ctx.SQL` is a per-request
 //     session so concurrent requests never share a socket or a transaction.
 
 const capProtocol41: u32 = 0x200;
 const capSecureConnection: u32 = 0x8000;
-// Cap on how long `poolAcquire` blocks waiting for a free connection before
-// failing fast. A saturated pool should not hang a request forever.
+// Cap on how long `poolAcquire` waits for a free connection before it fails.
+// A saturated pool must not hang a request forever.
 const pool_acquire_timeout_ms: u64 = 30_000;
-// Bounded reconnect loop for a fresh connection (the Postgres backend already
-// retries; MySQL had none — a transient blip failed the request instantly,
-//). Short backoff between attempts; the per-attempt connect timeout
-// (10s) still bounds each try.
+// Bounded reconnect loop for a fresh connection. The Postgres backend already
+// retries. Short backoff between attempts; the per-attempt connect timeout (10s)
+// still bounds each try.
 const mysql_connect_retries: usize = 3;
 const mysql_connect_backoff_ms: u64 = 50;
 
-// Build an `Io.Timeout` from a millisecond budget. `Clock.Duration` carries a
-// clock tag, but for a relative timeout only the raw nanoseconds matter, so any
+// Builds an `Io.Timeout` from a millisecond budget. `Clock.Duration` carries a
+// clock tag, but only the raw nanoseconds matter for a relative timeout, so any
 // clock is valid.
 fn timeoutFromMs(ms: u64) std.Io.Timeout {
     return .{ .duration = .{ .raw = std.Io.Duration.fromMilliseconds(@intCast(ms)), .clock = .real } };
 }
 const capPluginAuth: u32 = 0x80000;
 const capConnectWithDb: u32 = 0x8;
-// Request a TLS upgrade after the initial handshake. The upgrade is
-// protocol-correct: first a bare SSL-request packet (no credentials on the
-// wire), then the TLS handshake, then the full handshake response through the
-// encrypted channel.
+// Requests a TLS upgrade after the initial handshake. The upgrade is
+// protocol-correct: first a bare SSL-request packet (no credentials on the wire),
+// then the TLS handshake, then the full handshake response through the encrypted
+// channel.
 const capSsl: u32 = 0x0800;
 
 const rsa = @import("rsa.zig");
@@ -56,8 +55,8 @@ pub const Config = struct {
     ssl_mode: MySQL.SslMode = .disabled,
     ssl_ca: ?[]const u8 = null,
     max: usize = 10,
-    // Cap on the TCP connect + handshake; a dead/unreachable host must not hang a
-    // request thread or pin a pool slot forever.
+    // Cap on the TCP connect and handshake. A dead or unreachable host must not
+    // hang a request thread or pin a pool slot forever.
     connect_timeout_ms: u64 = 10_000,
 };
 
@@ -74,9 +73,9 @@ pub const Connection = struct {
     tls_stream: ?tlso.TlsStream = null,
     tls_read_buf: []u8 = &[_]u8{},
     tls_write_buf: []u8 = &[_]u8{},
-    // Active read/write interfaces. Point at the socket until TLS is negotiated,
-    // then at the TLS client. All packet I/O goes through these so the rest of
-    // the protocol code is TLS-agnostic.
+    // Active read and write interfaces. They point at the socket until TLS is
+    // negotiated, then at the TLS client. All packet I/O goes through them, so the
+    // rest of the protocol code is TLS-agnostic.
     read_if: *std.Io.Reader,
     write_if: *std.Io.Writer,
     seq: u8,
@@ -96,11 +95,11 @@ pub const Connection = struct {
         auth_plugin: []const u8,
     };
 
-    // Establish a connection, performing the handshake (and TLS upgrade when
-    // `cfg.ssl_mode` is not `disabled`). For `preferred`, a TLS failure falls
-    // back to a plaintext connection; for `required`, the error is propagated.
-    // Connections are created lazily by the pool during request handling, so the
-    // io loop is running and async DNS/connect resolve correctly.
+    // Establishes a connection and performs the handshake (and TLS upgrade when
+    // `cfg.ssl_mode` is not `disabled`). For `preferred`, a TLS failure falls back
+    // to plaintext; for `required`, the error propagates. The pool creates
+    // connections lazily during request handling, so the io loop is running and
+    // async DNS and connect resolve correctly.
     pub fn connect(allocator: std.mem.Allocator, io: std.Io, cfg: Config) !*Self {
         if (cfg.ssl_mode == .disabled) return connectAttempt(allocator, io, cfg);
         const conn = connectAttempt(allocator, io, cfg) catch |err| {
@@ -117,13 +116,13 @@ pub const Connection = struct {
     fn connectAttempt(allocator: std.mem.Allocator, io: std.Io, cfg: Config) !*Self {
         const addr = std.Io.net.IpAddress.parse(cfg.host, cfg.port) catch
             try std.Io.net.IpAddress.resolve(io, cfg.host, cfg.port);
-        // Do NOT pass `.timeout` here: on Zig 0.16's Threaded IO backend
+        // Do not pass `.timeout` here. On Zig 0.16's Threaded IO backend,
         // `netConnectIpPosix` panics ("TODO implement netConnectIpPosix with
-        // timeout") when a connect timeout is requested — it is unimplemented,
-        // and a blocked connect cannot be abandoned (cleanup blocks until the
-        // syscall returns). A true connect timeout is therefore unavailable on
-        // this backend; connect is bounded by the OS TCP timeout, and the pool
-        // acquire path is bounded by `pool_acquire_timeout_ms`.
+        // timeout") when a connect timeout is requested; it is unimplemented. A
+        // blocked connect cannot be abandoned because cleanup blocks until the
+        // syscall returns. A true connect timeout is unavailable on this backend.
+        // Connect is bounded by the OS TCP timeout, and the pool acquire path is
+        // bounded by `pool_acquire_timeout_ms`.
         const stream = try addr.connect(io, .{ .mode = .stream });
 
         const recv_buf = try allocator.alloc(u8, 1 << 16);
@@ -157,10 +156,10 @@ pub const Connection = struct {
             return err;
         };
         self.connected = true;
-        // Harden every fresh session before any query runs: with backslash
-        // escapes active, quote-doubling alone is not a complete string
-        // escaping scheme (see appendLiteral). Fail the connection instead of
-        // handing out one whose escaping rules we cannot guarantee.
+        // Harden every fresh session before any query runs. With backslash
+        // escapes active, quote doubling alone is not a complete string escaping
+        // scheme (see `appendLiteral`). Fail the connection instead of handing out
+        // one whose escaping rules we cannot guarantee.
         self.disableBackslashEscapes() catch |err| {
             self.deinit();
             return err;
@@ -170,9 +169,9 @@ pub const Connection = struct {
 
     fn handshake(self: *Self, cfg: Config) !void {
         if (cfg.password.len > 255) {
-            // The auth-response length encodes into one length-encoded byte
-            // in every plugin this client speaks, so absurdly long passwords
-            // would overflow the wire format; reject them up-front.
+            // The auth-response length encodes into one length-encoded byte in
+            // every plugin this client speaks. Absurdly long passwords would
+            // overflow the wire format, so reject them up-front.
             return error.MySqlPasswordTooLong;
         }
         const packet = try self.readPacket();
@@ -181,8 +180,8 @@ pub const Connection = struct {
         defer self.allocator.free(hs.auth_plugin);
 
         // The server advertises its auth plugin in the handshake. MySQL 8.0+
-        // defaults to caching_sha2_password, which needs a separate (SHA256)
-        // flow from the legacy mysql_native_password (SHA1) one.
+        // defaults to `caching_sha2_password`, which needs a separate SHA256 flow
+        // from the legacy `mysql_native_password` SHA1 flow.
         const use_caching = std.mem.eql(u8, hs.auth_plugin, "caching_sha2_password");
         const plugin = if (use_caching) "caching_sha2_password" else "mysql_native_password";
         const token = if (cfg.password.len == 0)
@@ -196,11 +195,10 @@ pub const Connection = struct {
         const with_ssl = cfg.ssl_mode != .disabled;
         if (with_ssl) {
             // Protocol-correct TLS upgrade: a bare SSL-request packet (no
-            // credentials) first, then the TLS handshake, then the full
-            // handshake response re-sent through the encrypted channel.
-            // Sending credentials before the upgrade (as some drivers
-            // historically did) leaks the password scramble in cleartext,
-            // and the server never consumes auth data that early anyway.
+            // credentials) first, then the TLS handshake, then the full handshake
+            // response through the encrypted channel. Sending credentials before
+            // the upgrade leaks the password scramble in cleartext, and the server
+            // never consumes auth data that early anyway.
             const sreq = try self.buildSslRequest();
             defer self.allocator.free(sreq);
             try self.writePacket(sreq);
@@ -211,16 +209,15 @@ pub const Connection = struct {
         defer self.allocator.free(resp);
         try self.writePacket(resp);
 
-        // Auth-result loop: after the handshake response the server walks us
-        // through a small state machine — an OK packet (fast path), an ERR
-        // packet, an AuthSwitchRequest (0xFE — cold-cache servers ask the
-        // client to re-derive its token against a fresh scramble before any
-        // 0x01 traffic flows), or AuthMoreData (caching_sha2 fast-auth /
-        // full-auth subcodes). Every non-terminal reply is followed by
-        // another packet, so respond and loop until OK or ERR arrives.
-        // `scramble_current` tracks which scramble the server considered when
-        // evaluating every subsequent token: the greeting's until a switch
-        // request replaces it, and the one a full-auth encrypt must XOR
+        // Auth-result loop. After the handshake response, the server walks a small
+        // state machine: an OK packet (fast path), an ERR packet, an
+        // AuthSwitchRequest (0xFE; cold-cache servers ask the client to re-derive
+        // its token against a fresh scramble before any 0x01 traffic), or
+        // AuthMoreData (caching_sha2 fast-auth and full-auth subcodes). Every
+        // non-terminal reply is followed by another packet, so respond and loop
+        // until OK or ERR arrives. `scramble_current` tracks the scramble the
+        // server uses for every later token: the greeting's value until a switch
+        // request replaces it, and the scramble that a full-auth encrypt must XOR
         // against.
         var scramble_current = hs.scramble;
         var rounds: usize = 0;
@@ -231,42 +228,40 @@ pub const Connection = struct {
             if (auth_result.len == 0) return error.MySqlProtocol;
             const t = auth_result[0];
             if (t == 0x00) {
-                return; // terminal OK — authentication succeeded
+                return; // Terminal OK: authentication succeeded.
             }
             if (t == 0xFF) {
-                // Surface the server's own text (errno + message) so a
-                // mis-numbered protocol step is not indistinguishable from
-                // a wrong password.
+                // Print the server's text (errno and message) so a mis-numbered
+                // protocol step is not confused with a wrong password.
                 self.logServerErr(auth_result, "handshake auth rejected");
                 return error.MySqlAccessDenied;
             }
             if (t == 0xFE) {
-                // AuthSwitchRequest: plugin name (NUL-terminated) then the
-                // server's scramble (NUL-terminated). Re-derive the token
-                // with the plugin's hashing scheme and resend it as a bare
-                // AuthSwitchResponse (no status-prefixed payload).
+                // AuthSwitchRequest: plugin name (NUL-terminated), then the
+                // server scramble (NUL-terminated). Re-derive the token with the
+                // plugin's hash scheme and resend it as a bare AuthSwitchResponse
+                // (no status-prefixed payload).
                 scramble_current = try self.authSwitchResponse(cfg, auth_result[1..]);
                 continue;
             }
             if (t == 0x01) {
-                // AuthMoreData: only expected during caching_sha2 negotiation.
+                // AuthMoreData: expected only during caching_sha2 negotiation.
                 if (!use_caching or auth_result.len < 2) return error.MySqlAuthMore;
                 switch (auth_result[1]) {
-                    // 0x03 = fast auth succeeded (server had the cached hash;
-                    // confirmed against libmysqlclient wire captures). The
-                    // trailing OK packet is the loop's next read.
+                    // 0x03: fast auth succeeded (the server had the cached hash;
+                    // confirmed against libmysqlclient wire captures). The loop
+                    // reads the trailing OK packet next.
                     0x03 => {},
-                    // 0x04 = full auth required (cold cache): over TLS the
-                    // password travels as cleartext inside the encrypted
-                    // channel; without TLS it is RSA-OAEP-encrypted with the
-                    // server's public key. The next reply (consumed by the
-                    // loop) is the terminal OK.
+                    // 0x04: full auth required (cold cache). Over TLS the password
+                    // travels as cleartext inside the encrypted channel; without
+                    // TLS it is RSA-OAEP encrypted with the server's public key.
+                    // The loop reads the terminal OK reply next.
                     0x04 => {
                         try self.cachingSha2FullAuth(cfg, with_ssl, scramble_current);
                     },
                     0x01 => {
-                        // Fast auth succeeded; the server still sends a
-                        // trailing OK packet, which the loop reads next.
+                        // Fast auth succeeded. The server still sends a trailing
+                        // OK packet, which the loop reads next.
                     },
                     else => return error.MySqlProtocol,
                 }
@@ -274,14 +269,14 @@ pub const Connection = struct {
             }
             return error.MySqlProtocol;
         }
-        return error.MySqlProtocol; // auth loop exceeded its step budget
+        return error.MySqlProtocol; // Auth loop exceeded its step budget.
     }
 
-    // Remove the server's backslash-escape behaviour for this session. MySQL's
+    // Removes the server's backslash-escape behaviour for this session. MySQL's
     // default SQL mode lets `\` escape the next byte inside a string literal,
-    // which defeats quote-doubling when a value ends in a backslash. CONCAT
-    // preserves any modes the DBA configured; a duplicate NO_BACKSLASH_ESCAPES
-    // is harmless to MySQL. This is applied on connect, before any user SQL.
+    // which defeats quote doubling when a value ends in a backslash. CONCAT
+    // preserves any modes the DBA configured; a duplicate NO_BACKSLASH_ESCAPES is
+    // harmless to MySQL. Runs on connect, before any user SQL.
     fn disableBackslashEscapes(self: *Self) !void {
         const res = try self.execInternal(
             "SET SESSION sql_mode = CONCAT(@@sql_mode, ',NO_BACKSLASH_ESCAPES')",
@@ -293,9 +288,9 @@ pub const Connection = struct {
         self.allocator.free(res.rows);
     }
 
-    // Answer an AuthSwitchRequest (0xFE packet body). Parses the plugin name
-    // and scramble, rebuilds the per-plugin token, and sends it. Returns the
-    // scramble the caller should use for any later full-auth exchange.
+    // Answers an AuthSwitchRequest (0xFE packet body). Parses the plugin name and
+    // scramble, rebuilds the per-plugin token, and sends it. Returns the scramble
+    // the caller must use for any later full-auth exchange.
     fn authSwitchResponse(self: *Self, cfg: Config, body: []const u8) ![20]u8 {
         var off: usize = 0;
         const nul_plugin = std.mem.indexOfScalar(u8, body, 0) orelse return error.MySqlProtocol;
@@ -318,36 +313,36 @@ pub const Connection = struct {
         return scramble;
     }
 
-    // Complete a caching_sha2_password full-auth exchange. The server sends
-    // AuthMoreData (0x01 0x03) when the password hash isn't cached. The
-    // exchange matches go-sql-driver/mysql `encryptPassword`: over TLS the
-    // NUL-terminated password is sent in cleartext into the encrypted channel;
-    // without TLS the client requests the server's RSA public key and sends
-    // the NUL-terminated password (XORed with the cycled handshake scramble)
-    // RSA-OAEP-SHA1-encrypted with it.
+    // Completes a caching_sha2_password full-auth exchange. The server sends
+    // AuthMoreData (0x01 0x03) when the password hash is not cached. The exchange
+    // matches go-sql-driver/mysql `encryptPassword`: over TLS the NUL-terminated
+    // password is sent as cleartext into the encrypted channel; without TLS the
+    // client requests the server's RSA public key and sends the NUL-terminated
+    // password (XORed with the cycled handshake scramble), RSA-OAEP-SHA1
+    // encrypted with that key.
     fn cachingSha2FullAuth(self: *Self, cfg: Config, with_ssl: bool, scramble: [20]u8) !void {
         if (with_ssl) {
             var buf: std.ArrayList(u8) = .empty;
             defer buf.deinit(self.allocator);
             try buf.appendSlice(self.allocator, cfg.password);
-            try buf.append(self.allocator, 0); // the protocol includes a NUL terminator
+            try buf.append(self.allocator, 0); // The protocol includes a NUL terminator.
             try self.writePacket(buf.items);
         } else {
-            // Ask the server for its RSA public key: payload is a single 0x02
-            // byte, and the answer is an AuthMoreData packet carrying the key.
+            // Request the server's RSA public key: payload is one 0x02 byte. The
+            // answer is an AuthMoreData packet carrying the key.
             try self.writePacket(&[_]u8{0x02});
             const key_pkt = try self.readPacket();
             defer self.allocator.free(key_pkt);
             if (key_pkt.len < 2 or key_pkt[0] != 0x01) return error.MySqlProtocol;
 
-            // The server wraps the key in PEM; tolerate a bare DER body too.
+            // The server wraps the key in PEM; accept a bare DER body too.
             const pem_or_der = try rsa.pemDecode(self.allocator, key_pkt[1..]);
             defer if (pem_or_der) |der| self.allocator.free(der);
             const der = pem_or_der orelse key_pkt[1..];
             const key = try rsa.parseSpki(der);
 
-            // plain = NUL-terminated password XOR the 20-byte handshake
-            // scramble cycled to the password length.
+            // plain = NUL-terminated password XOR the 20-byte handshake scramble
+            // cycled to the password length.
             const plain = try self.allocator.alloc(u8, cfg.password.len + 1);
             defer self.allocator.free(plain);
             @memcpy(plain[0..cfg.password.len], cfg.password);
@@ -372,11 +367,11 @@ pub const Connection = struct {
         if (r[0] != 0x00) return error.MySqlProtocol;
     }
 
-    // Decode a MySQL ERR packet (0xFF || errno LE u16 || optional '#'+5-byte
-    // sqlstate || message) and print it with the phase that failed. This
-    // writes to stderr because the Connection layer has no logger handle —
-    // the app logger is threaded only from App down through SQL/container, and
-    // adding one here would pull in modules outside this file.
+    // Decodes a MySQL ERR packet (0xFF, errno LE u16, optional '#' + 5-byte
+    // sqlstate, message) and prints it with the failed phase. Writes to stderr
+    // because the Connection layer has no logger handle. The app logger is
+    // threaded only from App down through SQL and container; adding one here
+    // would pull in modules outside this file.
     fn logServerErr(self: *Self, packet: []const u8, phase: []const u8) void {
         _ = self;
         if (packet.len < 3) return;
@@ -389,26 +384,25 @@ pub const Connection = struct {
         std.debug.print("[mysql] {s}: server error {d}: {s}\n", .{ phase, errno, msg });
     }
 
-    // Upgrade the active socket to TLS via the framework's OpenSSL layer
-    // (`tlso.TlsStream`). std.crypto.tls.Client cannot speak to this server:
-    // MySQL's TLS 1.3 flow carries a CertificateRequest handshake message
-    // (peer captures confirm it for both libmysqlclient and Go clients),
-    // which std's client has no case for and fails with TlsUnexpectedMessage.
-    // OpenSSL answers it with an empty client certificate, so the upgrade
-    // completes normally. The ClientHello is written during `handshake`; the
-    // first subsequent read completes it and decrypts the server's auth
-    // result.
+    // Upgrades the active socket to TLS via the framework's OpenSSL layer
+    // (`tlso.TlsStream`). std.crypto.tls.Client cannot talk to this server:
+    // MySQL's TLS 1.3 flow carries a CertificateRequest handshake message (peer
+    // captures confirm it for both libmysqlclient and Go clients), which std's
+    // client has no case for and fails with TlsUnexpectedMessage. OpenSSL
+    // answers it with an empty client certificate, so the upgrade completes
+    // normally. `handshake` writes the ClientHello; the first later read
+    // completes it and decrypts the server's auth result.
     fn setupTls(self: *Self, cfg: Config) !void {
         self.tls_read_buf = try self.allocator.alloc(u8, 1 << 16);
         self.tls_write_buf = try self.allocator.alloc(u8, 1 << 16);
 
-        // When a CA path is supplied we verify the server cert (and hostname);
-        // otherwise we accept the cert without verification (the channel is
-        // still encrypted). Prefer setting MYSQL_SSL_CA in production.
-        // `verify_ca` validates the certificate chain against `ssl_ca` (or the
-        // system default bundle when null) without pinning the server host —
-        // MySQL's self-signed certificates carry no SAN for the serving host.
-        // `verify_identity` additionally enforces hostname/IP match.
+        // With a CA path, verify the server certificate and hostname; otherwise
+        // accept the certificate without verification (the channel is still
+        // encrypted). Prefer MYSQL_SSL_CA in production. `verify_ca` validates the
+        // chain against `ssl_ca` (or the system default bundle when null) without
+        // pinning the server host; MySQL's self-signed certificates carry no SAN
+        // for the serving host. `verify_identity` also enforces a hostname/IP
+        // match.
         const verify_only = cfg.ssl_mode == .verify_ca;
         const verify_identity = cfg.ssl_mode == .verify_identity;
         self.tls_stream = try tlso.TlsStream.handshake(self.stream, self.tls_read_buf, self.tls_write_buf, .{
@@ -424,30 +418,30 @@ pub const Connection = struct {
     fn parseHandshake(self: *Self, packet: []const u8) !Handshake {
         var off: usize = 0;
         if (packet.len < 1) return error.MySqlProtocol;
-        // protocol version (1) + server version (null-terminated) + thread id (4)
+        // Skip protocol version (1 byte), server version (NUL-terminated), and
+        // thread id (4 bytes).
         off += 1;
         while (off < packet.len and packet[off] != 0) off += 1;
-        if (off == packet.len) return error.MySqlProtocol; // no NUL terminator
+        if (off == packet.len) return error.MySqlProtocol; // No NUL terminator.
         off += 1;
         off += 4;
-        // From here on everything up to part2's end is fixed-size: the greeting
-        // must carry 8 scramble bytes + 1 filler + 2 low caps + 1 charset +
-        // 2 status + 2 high caps + 1 plugin-data length + 10 reserved + 12
-        // part2 bytes. A shorter packet (garbled server/proxy) is rejected
-        // instead of read out of bounds.
+        // From here to the end of part2, everything has a fixed size: 8 scramble
+        // bytes, 1 filler, 2 low caps, 1 charset, 2 status, 2 high caps, 1
+        // plugin-data length, 10 reserved, and 12 part2 bytes. Reject a shorter
+        // packet (garbled server or proxy) instead of reading out of bounds.
         if (packet.len < off + 8 + 1 + 2 + 1 + 2 + 2 + 1 + 10 + 12) return error.MySqlProtocol;
         const part1 = packet[off .. off + 8];
         off += 8;
-        off += 1; // filler
-        off += 2; // capability flags (lower 2 bytes)
-        off += 1; // character set
-        off += 2; // status flags
-        off += 2; // capability flags (upper 2 bytes)
-        off += 1; // length of auth-plugin-data
-        off += 10; // reserved
+        off += 1; // Filler.
+        off += 2; // Capability flags (lower 2 bytes).
+        off += 1; // Character set.
+        off += 2; // Status flags.
+        off += 2; // Capability flags (upper 2 bytes).
+        off += 1; // Length of auth-plugin-data.
+        off += 10; // Reserved.
         const part2 = packet[off .. off + 12];
-        // auth-plugin-name: null-terminated string immediately after part2
-        // (part2 is 12 data bytes + 1 null terminator in the wire format).
+        // auth-plugin-name: NUL-terminated string immediately after part2 (part2
+        // is 12 data bytes plus one NUL terminator on the wire).
         var plugin_off = off + 13;
         if (plugin_off > packet.len) {
             plugin_off = packet.len;
@@ -465,8 +459,8 @@ pub const Connection = struct {
         return Handshake{ .scramble = scramble, .auth_plugin = plugin };
     }
 
-    // Bare SSL-request packet (32 bytes): capability flags with CLIENT_SSL,
-    // max packet size, charset, 23 reserved zero bytes — never credentials.
+    // Bare SSL-request packet (32 bytes): capability flags with CLIENT_SSL, max
+    // packet size, charset, and 23 reserved zero bytes. It carries no credentials.
     // The full handshake response travels through TLS after the upgrade.
     fn buildSslRequest(self: *Self) ![]u8 {
         var cap: u32 = capProtocol41 | capSecureConnection | capPluginAuth;
@@ -474,11 +468,11 @@ pub const Connection = struct {
 
         var buf: std.ArrayList(u8) = .empty;
         try buf.appendSlice(self.allocator, std.mem.toBytes(cap)[0..4]);
-        // max packet size (4 bytes): 1 << 16
+        // Max packet size (4 bytes): 1 << 16.
         try buf.appendSlice(self.allocator, &[_]u8{ 0, 0, 1, 0 });
-        // charset (utf8mb4 = 0x21)
+        // Charset (utf8mb4 = 0x21).
         try buf.append(self.allocator, 0x21);
-        // reserved (23 bytes)
+        // Reserved (23 bytes).
         var filler: [23]u8 = undefined;
         @memset(&filler, 0);
         try buf.appendSlice(self.allocator, &filler);
@@ -503,35 +497,35 @@ pub const Connection = struct {
 
         var buf: std.ArrayList(u8) = .empty;
         try buf.appendSlice(self.allocator, std.mem.toBytes(cap)[0..4]);
-        // max packet size (4 bytes): 1 << 16
+        // Max packet size (4 bytes): 1 << 16.
         try buf.appendSlice(self.allocator, &[_]u8{ 0, 0, 1, 0 });
-        // charset (utf8mb4 = 0x21)
+        // Charset (utf8mb4 = 0x21).
         try buf.append(self.allocator, 0x21);
-        // reserved (23 bytes)
+        // Reserved (23 bytes).
         var filler: [23]u8 = undefined;
         @memset(&filler, 0);
         try buf.appendSlice(self.allocator, &filler);
-        // username (null-terminated)
+        // Username (NUL-terminated).
         try buf.appendSlice(self.allocator, user);
         try buf.append(self.allocator, 0);
-        // auth response (length-encoded). An empty token (no password) is a single
-        // 0x00 length byte.
+        // Auth response (length-encoded). An empty token (no password) is one 0x00
+        // length byte.
         if (token.len == 0) {
             try buf.append(self.allocator, 0);
         } else {
             try buf.append(self.allocator, @intCast(token.len));
             try buf.appendSlice(self.allocator, token);
         }
-        // database (NUL-terminated string, only when CONNECT_WITH_DB). The
-        // 4.1 handshake response declares the default schema as string[NUL] —
-        // not length-encoded — verified byte-for-byte against libmysqlclient:
-        // a length byte here makes the server fold our plugin name and any
-        // trailing bytes into a garbled unknown-database name.
+        // Database (NUL-terminated string, only with CONNECT_WITH_DB). The 4.1
+        // handshake response declares the default schema as string[NUL], not
+        // length-encoded; verified byte-for-byte against libmysqlclient. A length
+        // byte here makes the server fold our plugin name and trailing bytes into
+        // a garbled unknown-database name.
         if (database.len > 0) {
             try buf.appendSlice(self.allocator, database);
             try buf.append(self.allocator, 0);
         }
-        // auth plugin name (null-terminated)
+        // Auth plugin name (NUL-terminated).
         try buf.appendSlice(self.allocator, plugin);
         try buf.append(self.allocator, 0);
 
@@ -565,11 +559,11 @@ pub const Connection = struct {
 
     // caching_sha2_password fast-auth token:
     //   SHA256(password) XOR SHA256(SHA256(SHA256(password)) ++ scramble)
-    // Note the nesting order differs from mysql_native_password: here the
-    // double-hashed password is prepended to the scramble (PyMySQL, the Go
-    // driver and the C client all do it in this order). Building it as
-    // SHA256(scramble ++ double_hash) — the native convention — makes the
-    // server treat the token as a wrong password and return AccessDenied.
+    // The nesting order differs from mysql_native_password: here the double-hashed
+    // password is prepended to the scramble (PyMySQL, the Go driver, and the C
+    // client all use this order). Building it as SHA256(scramble ++ double_hash),
+    // the native convention, makes the server treat the token as a wrong password
+    // and return AccessDenied.
     fn scrambleSha256(self: *Self, hand: []const u8, password: []const u8) ![]u8 {
         var hash1 = std.crypto.hash.sha2.Sha256.init(.{});
         hash1.update(password);
@@ -601,13 +595,12 @@ pub const Connection = struct {
         const len: u32 = @as(u32, hdr[0]) |
             (@as(u32, hdr[1]) << 8) |
             (@as(u32, hdr[2]) << 16);
-        // Track the *client's* next sequence: each side's packet must be one
-        // past the peer's last packet, so ingesting the server's seq + 1 makes
-        // the next writePacket (and every full-auth/COM_QUERY exchange) land on
-        // the number the server expects. Storing the server's raw seq instead
-        // sent every client packet one short and MySQL mis-handshakes with
-        // spurious ER_ACCESS_DENIED. `sendComQuery` resets to 0 to start the
-        // command phase.
+        // Tracks the client's next sequence. Each side's packet must be one past
+        // the peer's last packet, so storing the server's seq + 1 makes the next
+        // writePacket (and every full-auth and COM_QUERY exchange) use the number
+        // the server expects. Storing the server's raw seq instead sent every
+        // client packet one short and MySQL failed the handshake with spurious
+        // ER_ACCESS_DENIED. `sendComQuery` resets to 0 to start the command phase.
         self.seq = hdr[3] +% 1;
         if (len == 0) return &[_]u8{};
         return try self.read_if.readAlloc(self.allocator, len);
@@ -626,17 +619,17 @@ pub const Connection = struct {
         if (payload.len > 0) {
             try self.write_if.writeAll(payload);
         }
-        // The 0.16 Writer interface is buffered (64 KB socket buffer here);
-        // without an explicit drain the packet sits unsent and the server
-        // times out with ER_NET_READ_TIMEOUT instead of replying.
+        // The 0.16 Writer interface is buffered (64 KB socket buffer here).
+        // Without an explicit drain the packet is not sent and the server times
+        // out with ER_NET_READ_TIMEOUT instead of replying.
         try self.write_if.flush();
     }
 
     fn sendComQuery(self: *Self, query: []const u8) !void {
         self.seq = 0;
-        // Payload only: COM_QUERY + text. `writePacket` supplies the 4-byte
-        // length/sequence header (building one here as well double-wrapped the
-        // header on the wire, which the server saw as an unknown command).
+        // Payload only: COM_QUERY and the text. `writePacket` supplies the 4-byte
+        // length and sequence header. Building one here too wrapped the header
+        // twice on the wire, which the server saw as an unknown command.
         var buf: std.ArrayList(u8) = .empty;
         defer buf.deinit(self.allocator);
         try buf.append(self.allocator, 0x03); // COM_QUERY
@@ -695,9 +688,9 @@ pub const Connection = struct {
             self.allocator.free(col);
         }
         var rows: std.ArrayList([]const u8) = .empty;
-        // Without CLIENT_DEPRECATE_EOF the server sends an EOF after the column
-        // definitions and a second one after the rows. Only the second one
-        // terminates the row set; breaking at the first returned zero rows.
+        // Without CLIENT_DEPRECATE_EOF the server sends one EOF after the column
+        // definitions and a second one after the rows. Only the second one ends
+        // the row set; breaking at the first returned zero rows.
         var saw_column_eof = false;
         while (true) {
             const packet = try self.readPacket();
@@ -728,9 +721,9 @@ pub const Connection = struct {
         if (packet.len == 0) return error.MySqlProtocol;
         const first = packet[0];
         if (first == 0xFF) {
-            // Surface the server's text (errno + message) so protocol-level
-            // rejections during command phase are not indistinguishable from
-            // application SQL errors.
+            // Print the server's text (errno and message) so protocol rejections
+            // during the command phase are not confused with application SQL
+            // errors.
             self.logServerErr(packet, "sql exec rejected");
             return error.MySqlError;
         }
@@ -771,10 +764,10 @@ pub const Connection = struct {
             if (off < packet.len and packet[off] == 0xFB) {
                 off += 1;
                 if (@typeInfo(field_type) != .optional) {
-                    // A NULL column landing in a non-optional field would
-                    // otherwise leave the field holding undefined memory;
-                    // fail instead of returning poison (same rule duckdb.zig
-                    // applies via NonNullColumnIsNull).
+                    // A NULL column in a non-optional field would otherwise
+                    // leave the field holding undefined memory. Fail instead of
+                    // returning poison (same rule duckdb.zig applies via
+                    // NonNullColumnIsNull).
                     return error.NonNullColumnIsNull;
                 }
                 @field(row, field_name) = null;
@@ -855,8 +848,8 @@ pub const Connection = struct {
         const q = try interpolateSql(self.allocator, stmt, args);
         defer self.allocator.free(q);
         const res = try self.execInternal(q, false);
-        // `exec` only reports affected rows; the raw text rows (`res.rows`)
-        // belong to the caller of `execInternal`, so release them here.
+        // `exec` reports only affected rows. The raw text rows (`res.rows`) belong
+        // to the caller of `execInternal`, so free them here.
         for (res.rows) |r| {
             self.allocator.free(r);
         }
@@ -885,17 +878,17 @@ pub const Connection = struct {
 };
 
 // Thread-safe connection pool and per-request session for MySQL. See the module
-// doc comment for the dual role of this struct.
+// comment for the dual role of this struct.
 pub const MySQL = struct {
     pub const SslMode = enum {
         disabled,
         preferred,
         required,
-        // TLS always, and the server certificate chain is verified against
+        // Always uses TLS and verifies the server certificate chain against
         // `ssl_ca` (or the system default bundle when `ssl_ca` is null).
         verify_ca,
-        // Like verify_ca, plus hostname/IP identity validation of the
-        // certificate against the configured host.
+        // Like verify_ca, plus hostname/IP identity validation of the certificate
+        // against the configured host.
         verify_identity,
     };
 
@@ -910,18 +903,17 @@ pub const MySQL = struct {
     ssl_ca: ?[]const u8,
     max: usize,
 
-    // Pool state. Only meaningful on the top-level pool (when `pool == null`).
+    // Pool state. Used only on the top-level pool (when `pool == null`).
     mu: std.Io.Mutex = .init,
-    // Signalling primitive for connection availability. An `Event` (rather than a
-    // `Condition`) lets `poolAcquire` bound the wait with a deadline so a fully
-    // saturated pool fails fast instead of hanging a request forever.
+    // Signals connection availability. An `Event` (not a `Condition`) lets
+    // `poolAcquire` bound the wait with a deadline, so a saturated pool fails
+    // fast instead of hanging a request forever.
     event: std.Io.Event = .unset,
     free: std.ArrayList(*Connection) = .empty,
     total: usize = 0,
 
-    // Session state. `conn` is the pinned connection during a transaction;
-    // `pool` is the back-pointer to the shared pool. On the top-level pool both
-    // are null.
+    // Session state. `conn` is the pinned connection during a transaction; `pool`
+    // is the back-pointer to the shared pool. On the top-level pool both are null.
     conn: ?*Connection = null,
     pool: ?*MySQL = null,
 
@@ -930,9 +922,9 @@ pub const MySQL = struct {
 
     const Self = @This();
 
-    // Build the top-level pool. No network connection is made here; connections
-    // are established lazily on first use (so async DNS/connect have a running
-    // io loop), which also keeps `container.create` (which runs before the loop)
+    // Builds the top-level pool. No network connection is made here; connections
+    // are established lazily on first use (so async DNS and connect have a running
+    // io loop). This also keeps `container.create` (which runs before the loop)
     // crash-free for hostname-based configs.
     pub fn create(allocator: std.mem.Allocator, io: std.Io, cfg: Config) !*Self {
         const m = try allocator.create(Self);
@@ -953,10 +945,10 @@ pub const MySQL = struct {
         return m;
     }
 
-    // Build a per-request session that borrows the shared pool but keeps its own
-    // transaction/last-id/rows state. This is what `Context.init` hands to each
-    // HTTP request so concurrent requests can't share a transaction connection
-    // or clobber each other's last-insert-id.
+    // Builds a per-request session that borrows the shared pool but keeps its own
+    // transaction, last-id, and rows state. `Context.init` gives one to each HTTP
+    // request so concurrent requests cannot share a transaction connection or
+    // overwrite each other's last-insert-id.
     pub fn createSession(allocator: std.mem.Allocator, shared: *Self) !*Self {
         const s = try allocator.create(Self);
         s.* = Self{
@@ -995,25 +987,24 @@ pub const MySQL = struct {
         return self.pool orelse self;
     }
 
-    // Acquire a connection. Inside a transaction (see `begin`) the pinned
-    // connection is returned so every statement shares one transaction.
+    // Acquires a connection. Inside a transaction (see `begin`) this returns the
+    // pinned connection so every statement shares one transaction.
     pub fn acquireConn(self: *Self) !*Connection {
         if (self.conn) |c| return c;
         return try self.getPool().poolAcquire();
     }
 
-    // Release a connection acquired via `acquireConn`, unless it is the pinned
+    // Releases a connection acquired with `acquireConn`, unless it is the pinned
     // transaction connection (owned by the active transaction).
     pub fn releaseConn(self: *Self, c: *Connection) void {
         if (self.conn != null) return;
         self.getPool().poolRelease(c);
     }
 
-    // On a failed query, only a transport/protocol failure (not a SQL error from
-    // an ERR packet) means the connection is broken. Poisoning on `MySqlError`
-    // would discard a perfectly good connection and thrash the pool.
-    // Releases the connection and returns the error to the caller, which then
-    // propagates it with its own return type.
+    // After a failed query, only a transport or protocol failure (not a SQL error
+    // from an ERR packet) means the connection is broken. Marking it dead on
+    // `MySqlError` would discard a good connection and thrash the pool. Releases
+    // the connection; the caller propagates its own error.
     fn failConn(self: *Self, conn: *Connection, err: anyerror) void {
         if (err != error.MySqlError) {
             conn.connected = false;
@@ -1021,7 +1012,7 @@ pub const MySQL = struct {
         self.releaseConn(conn);
     }
 
-    // Pool-only: hand out a free connection, creating one up to `max`, or block
+    // Pool-only: hands out a free connection or creates one up to `max`. Blocks
     // (bounded by `pool_acquire_timeout_ms`) until a connection is returned.
     // Broken connections are discarded and replaced on the next acquire.
     fn poolAcquire(self: *Self) !*Connection {
@@ -1046,7 +1037,7 @@ pub const MySQL = struct {
                 self.total += 1;
                 self.mu.unlock(self.io);
                 // Retry transient connect failures a few times before giving up,
-                // so a brief network blip doesn't fail the request.
+                // so a brief network blip does not fail the request.
                 var last_err: anyerror = error.MySqlConnectFailed;
                 var attempt: usize = 0;
                 while (attempt < mysql_connect_retries) : (attempt += 1) {
@@ -1064,11 +1055,12 @@ pub const MySQL = struct {
                 self.mu.unlock(self.io);
                 return last_err;
             }
-            // Pool is saturated: wait for a release, bounded by the deadline so a
-            // permanently saturated pool fails fast instead of hanging the request.
+            // Pool is saturated: wait for a release, bounded by the deadline, so
+            // a permanently saturated pool fails fast instead of hanging the
+            // request.
             self.event.reset();
             // Re-check after the reset: a release may have set the event in the
-            // window, in which case we must not block (lost-signal avoidance).
+            // window, in which case we must not block (avoids lost signals).
             if (self.free.items.len > 0 or self.total < self.max) continue;
             if (deadline) |dl| {
                 self.mu.unlock(self.io);
@@ -1089,7 +1081,7 @@ pub const MySQL = struct {
         }
     }
 
-    // Pool-only: return a connection to the free list (or discard it if broken).
+    // Pool-only: returns a connection to the free list, or discards it if broken.
     fn poolRelease(self: *Self, c: *Connection) void {
         self.mu.lockUncancelable(self.io);
         if (!c.connected) {
@@ -1198,8 +1190,8 @@ pub const MySQL = struct {
         return self.rows;
     }
 
-    // Start a transaction. All subsequent `exec`/`query*` calls run on a single
-    // pinned connection until `commit`/`rollback`.
+    // Starts a transaction. All later `exec` and `query*` calls run on one pinned
+    // connection until `commit` or `rollback`.
     pub fn begin(self: *Self) !void {
         if (self.conn != null) return error.AlreadyInTransaction;
         const pool = self.getPool();
@@ -1211,7 +1203,7 @@ pub const MySQL = struct {
         self.conn = c;
     }
 
-    // Commit the active transaction and release the pinned connection.
+    // Commits the active transaction and releases the pinned connection.
     pub fn commit(self: *Self) !void {
         const c = self.conn orelse return error.NotInTransaction;
         _ = c.execInternal("COMMIT", false) catch |err| {
@@ -1226,7 +1218,7 @@ pub const MySQL = struct {
         self.conn = null;
     }
 
-    // Roll back the active transaction (best-effort) and release the connection.
+    // Rolls back the active transaction (best effort) and releases the connection.
     pub fn rollback(self: *Self) void {
         if (self.conn) |c| {
             _ = c.execInternal("ROLLBACK", false) catch |err| {
@@ -1239,8 +1231,8 @@ pub const MySQL = struct {
         }
     }
 
-    // Close the pool and every idle connection it holds. Request sessions must
-    // not call this (they borrow the shared pool's connections).
+    // Closes the pool and every idle connection it holds. Request sessions must
+    // not call this; they borrow the shared pool's connections.
     pub fn deinit(self: *Self) void {
         self.mu.lockUncancelable(self.io);
         for (self.free.items) |c| {
@@ -1252,9 +1244,9 @@ pub const MySQL = struct {
     }
 };
 
-// Build a SQL string from a `?`-placeholder statement and the provided args.
-// Placeholders are interpolated directly (text protocol); this is a convenience
-// for the typed query API, not a server-side prepared statement.
+// Builds a SQL string from a `?`-placeholder statement and the args. Placeholders
+// are interpolated directly (text protocol). This is a convenience for the typed
+// query API, not a server-side prepared statement.
 fn interpolateSql(allocator: std.mem.Allocator, comptime stmt: []const u8, args: anytype) ![]const u8 {
     @setEvalBranchQuota(2_000_000);
     const ArgIndex = comptime blk: {
@@ -1303,12 +1295,12 @@ fn appendLiteral(allocator: std.mem.Allocator, buf: *std.ArrayList(u8), value: a
             };
             if (is_u8_seq) {
                 const s: []const u8 = if (p.size == .slice) value else value[0..];
-                // String values are interpolated as SQL string literals; wrap in
+                // String values are interpolated as SQL string literals: wrap in
                 // single quotes and double embedded quotes. Every connection sets
                 // NO_BACKSLASH_ESCAPES at connect time, so a backslash is an
-                // ordinary byte here: doubling it would corrupt stored data while
-                // adding no safety. Quote doubling alone keeps the literal closed
-                // for input like `a\'; DROP TABLE t`.
+                // ordinary byte here. Doubling it would corrupt stored data and add
+                // no safety. Quote doubling alone keeps the literal closed for
+                // input like `a\'; DROP TABLE t`.
                 try buf.append(allocator, '\'');
                 for (s) |ch| {
                     if (ch == '\'') {
@@ -1334,12 +1326,10 @@ fn appendLiteral(allocator: std.mem.Allocator, buf: *std.ArrayList(u8), value: a
     }
 }
 
-// ===================== Tests =====================
-
-// Simulate MySQL parsing with NO_BACKSLASH_ESCAPES, the mode every connection
-// sets at connect time. A backslash is an ordinary byte; only a doubled quote
-// is an escaped quote. If the scan ends exactly at the closing quote, no input
-// byte broke out of the string.
+// Simulates MySQL parsing with NO_BACKSLASH_ESCAPES, the mode every connection
+// sets at connect time. A backslash is an ordinary byte; only a doubled quote is
+// an escaped quote. If the scan ends exactly at the closing quote, no input byte
+// broke out of the string.
 fn literalStaysClosed(sql: []const u8) bool {
     if (sql.len < 2 or sql[0] != '\'' or sql[sql.len - 1] != '\'') {
         return false;
@@ -1401,7 +1391,7 @@ test "mysql: appendLiteral keeps repeated backslashes unchanged" {
 test "mysql: appendLiteral keeps a NUL byte inside the literal" {
     const alloc = std.testing.allocator;
     // The text protocol is length-prefixed, so an embedded NUL is data, not a
-    // terminator; it cannot end the literal or inject SQL.
+    // terminator. It cannot end the literal or inject SQL.
     const q = try interpolateSql(alloc, "SELECT ?", .{"a\x00b"});
     defer alloc.free(q);
     try std.testing.expectEqualStrings("SELECT 'a\x00b'", q);

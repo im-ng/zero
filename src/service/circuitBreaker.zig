@@ -22,10 +22,10 @@ pub const CircuitBreaker = struct {
     failures: u32 = 0,
     trials_in_flight: u32 = 0,
     opened_at: i128 = 0,
-    /// When the breaker entered `half_open`. Used to self-heal: a half-open
-    /// trial that never reports a result (e.g. the downstream returned a
-    /// terminal 404 with no success/failure recorded) must not pin the breaker
-    /// in `half_open` forever (stuck half-open).
+    /// When the breaker entered `half_open`. Used to self-heal: a half-open trial
+    /// that never reports a result (e.g. the downstream returned a terminal 404
+    /// and recorded neither success nor failure) must not pin the breaker in
+    /// `half_open` forever (stuck half-open).
     half_open_at: i128 = 0,
     mutex: std.Io.Mutex = .init,
 
@@ -51,8 +51,8 @@ pub const CircuitBreaker = struct {
                 if (elapsed < self.cfg.cooldown_ms * 1_000_000) {
                     return error.CircuitOpen;
                 }
-                // Cooldown elapsed: move to half-open and permit a single trial.
-                // Record the entry time so a trial that never reports can revert.
+                // Cooldown elapsed: move to half-open and permit one trial. Record
+                // the entry time so a trial that never reports can revert.
                 self.state = .half_open;
                 self.trials_in_flight = 0;
                 self.half_open_at = now;
@@ -60,9 +60,9 @@ pub const CircuitBreaker = struct {
                 return;
             },
             .half_open => {
-                // Self-heal: if half-open has lingered past the cooldown window
-                // without a recorded result, revert to open and re-attempt later
-                // instead of rejecting every request forever.
+                // Self-heal: if half-open lingered past the cooldown window without
+                // a recorded result, revert to open and retry later instead of
+                // rejecting every request forever.
                 if (now - self.half_open_at >= self.cfg.cooldown_ms * 1_000_000) {
                     self.state = .open;
                     self.opened_at = now;
@@ -120,8 +120,6 @@ pub const CircuitBreaker = struct {
         return self.state;
     }
 };
-
-// ===================== Tests =====================
 
 test "circuit breaker stays closed then opens after threshold" {
     var cb = CircuitBreaker.init(.{});

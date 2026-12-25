@@ -20,12 +20,10 @@ fn envOr(allocator: std.mem.Allocator, name: []const u8, default: []const u8) []
     return envGet(name) orelse default;
 }
 
-// ===================== Tests =====================
-
-// Real-database integration tests. Kept out of the kcov-traced coverage build
-// because `sqlitez.Db.init` aborts under kcov's ptrace. Run them via the separate
-// `zig build test-integration` step (locally and in CI) where native drivers are
-// allowed and no coverage instrumentation is applied.
+// Real-database integration tests. They stay out of the kcov-traced coverage
+// build because `sqlitez.Db.init` aborts under kcov's ptrace. Run them with the
+// separate `zig build test-integration` step (locally and in CI), where native
+// drivers are allowed and no coverage instrumentation is applied.
 test "datasource sqlite backend integration" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -36,13 +34,13 @@ test "datasource sqlite backend integration" {
     const m = try root.metricz.initialize(allocator, .{ .prefix = "", .exclude = null }, null);
     defer allocator.destroy(m);
 
-    // One connection: each `:memory:` handle is a separate database, so a pool
-    // would give statements different databases.
+    // Use one connection: each `:memory:` handle is a separate database, so a
+    // pool would give statements different databases.
     const sqlite = try root.SQLite.init(allocator, ":memory:", true, true, root.sqlitez.ThreadingMode.MultiThread, log, m, 1);
     defer sqlite.deinit();
 
-    // Unified handle; the caller never names the concrete backend.
-    // `var` (not `const`): `exec` takes a mutable `*Interface` receiver.
+    // Unified handle: the caller never names the concrete backend. Use `var`,
+    // not `const`, because `exec` takes a mutable `*Interface` receiver.
     var ds = root.Datasource.init(sqlite, .sqlite, null, null);
 
     var ctx_storage: root.Context = undefined;
@@ -64,11 +62,9 @@ test "datasource sqlite backend integration" {
     try std.testing.expect(one != null);
     try std.testing.expectEqual(@as(i64, 42), one.?.age);
 
-    // select alias of queryRow.
     const sel = try ds.select(ctx, Person, "SELECT id, age FROM person WHERE id = ?", .{last});
     try std.testing.expectEqual(@as(i64, 42), sel.?.age);
 
-    // query alias of queryRow.
     const q = try ds.query(ctx, Person, "SELECT id, age FROM person WHERE id = ?", .{last});
     try std.testing.expectEqual(@as(i64, 42), q.?.age);
 
@@ -90,7 +86,7 @@ test "datasource sqlite backend integration" {
 }
 
 // Cross-dialect parity baseline for pagination (LIMIT/OFFSET) and upsert. These
-// statements are valid on both SQLite and Postgres; MySQL's upsert spelling
+// statements are valid on both SQLite and Postgres. MySQL's upsert spelling
 // (`INSERT... ON DUPLICATE KEY UPDATE`) is a documented gap. Kept in the
 // integration build because it drives the real sqlite driver.
 test "datasource sql parity: limit/offset and upsert" {
@@ -103,8 +99,8 @@ test "datasource sql parity: limit/offset and upsert" {
     const m = try root.metricz.initialize(allocator, .{ .prefix = "", .exclude = null }, null);
     defer allocator.destroy(m);
 
-    // One connection: each `:memory:` handle is a separate database, so a pool
-    // would give statements different databases.
+    // Use one connection: each `:memory:` handle is a separate database, so a
+    // pool would give statements different databases.
     const sqlite = try root.SQLite.init(allocator, ":memory:", true, true, root.sqlitez.ThreadingMode.MultiThread, log, m, 1);
     defer sqlite.deinit();
 
@@ -120,7 +116,7 @@ test "datasource sql parity: limit/offset and upsert" {
 
     const Item = struct { id: i64, v: i64 };
 
-    // LIMIT / OFFSET pagination must behave identically across dialects.
+    // LIMIT and OFFSET pagination must behave the same on every dialect.
     const page1 = try ds.queryRows(ctx, Item, "SELECT id, v FROM item ORDER BY id LIMIT ? OFFSET ?", .{ @as(i64, 2), @as(i64, 0) });
     defer allocator.free(page1);
     try std.testing.expectEqual(@as(usize, 2), page1.len);
@@ -131,8 +127,8 @@ test "datasource sql parity: limit/offset and upsert" {
     try std.testing.expectEqual(@as(usize, 1), page2.len);
     try std.testing.expectEqual(@as(i64, 3), page2[0].id);
 
-    // Upsert parity: `ON CONFLICT(id) DO UPDATE SET v = excluded.v` is SQLite
-    // and Postgres compatible (MySQL differs — see docs/DATASOURCE_PARITY.md).
+    // Upsert parity: `ON CONFLICT(id) DO UPDATE SET v = excluded.v` works on
+    // SQLite and Postgres. MySQL differs (see docs/DATASOURCE_PARITY.md).
     _ = try ds.exec(ctx, "INSERT INTO item (id, v) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET v = excluded.v", .{ @as(i64, 2), @as(i64, 99) });
     const updated = try ds.queryRow(ctx, Item, "SELECT id, v FROM item WHERE id = ?", .{@as(i64, 2)});
     try std.testing.expectEqual(@as(i64, 99), updated.?.v);
@@ -143,9 +139,8 @@ test "datasource postgres backend integration" {
     defer arena.deinit();
     const allocator = arena.allocator();
 
-    // Only attempt a connection when DB_HOST is explicitly set, so the test
-    // skips cleanly (without triggering the driver's error log) in environments
-    // that have no Postgres configured.
+    // Connect only when DB_HOST is explicitly set, so the test skips cleanly
+    // (without the driver's error log) when Postgres is not configured.
     const host = envGet("DB_HOST") orelse {
         std.debug.print("DB_HOST not set, skipping postgres integration test\n", .{});
         return;
@@ -191,8 +186,8 @@ test "datasource postgres backend integration" {
     ctx_storage.allocator = allocator;
     const ctx = &ctx_storage;
 
-    // Probe connectivity; skip the test when no Postgres server is reachable so
-    // local `zig build test-integration` still passes without one running.
+    // Probe connectivity. Skip the test when no Postgres server is reachable so
+    // local `zig build test-integration` passes without one.
     _ = ds.exec(ctx, "DROP TABLE IF EXISTS person", .{}) catch {
         std.debug.print("postgres not reachable, skipping integration test\n", .{});
         return;
@@ -215,11 +210,11 @@ test "datasource postgres backend integration" {
 }
 
 // Concurrent transactions against Postgres. Validates the M2 fix: each HTTP
-// request gets its own per-request `SQL` session (`SQL.createSession`) so
-// concurrent transactions no longer share a single `transaction_conn` /
-// `lastId`. If the sessions weren't isolated, concurrent `begin()` calls would
-// clobber each other's pinned connection and the final counter would be wrong.
-// Gated on `DB_HOST`; skips cleanly when no Postgres is configured.
+// request has its own `SQL` session (`SQL.createSession`), so concurrent
+// transactions do not share one `transaction_conn` or `lastId`. Without
+// isolated sessions, concurrent `begin()` calls would overwrite each other's
+// pinned connection and the final counter would be wrong. Gated on `DB_HOST`;
+// skips cleanly when Postgres is not configured.
 test "datasource postgres concurrent transactions isolation" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -274,9 +269,9 @@ test "datasource postgres concurrent transactions isolation" {
     defer _ = sql.exec("DROP TABLE IF EXISTS bench_counter", .{}) catch {};
 
     const N: usize = 20;
-    // Pre-create one per-request session per worker on the main thread (avoids
-    // sharing the arena allocator across threads — only the socket/transaction
-    // state is exercised concurrently).
+    // Pre-create one per-request session per worker on the main thread. This
+    // avoids sharing the arena allocator across threads; only the socket and
+    // transaction state run concurrently.
     var sessions: [N]@TypeOf(sql) = undefined;
     var j2: usize = 0;
     while (j2 < N) : (j2 += 1) {
@@ -349,13 +344,13 @@ test "redis kvstore concurrent set/get (mutex serialization)" {
         return;
     };
 
-    // KVRedis now shares the container's `rdz` socket + mutex,
-    // so build a heap `rdz` wrapping the raw client and point KVRedis at it.
+    // KVRedis shares the container's `rdz` socket and mutex. Build a heap `rdz`
+    // around the raw client and point KVRedis at it.
     const rz = try root.rdz.create(allocator);
     rz.client = client;
     var kr: KVRedis = .{ .rdz = rz };
 
-    // Verify reachability before spawning workers.
+    // Check reachability before spawning workers.
     _ = kr.rdz.client.sendAlloc([]u8, allocator, .{"ping"}) catch {
         std.debug.print("redis ping failed, skipping redis concurrency test\n", .{});
         return;
@@ -366,8 +361,8 @@ test "redis kvstore concurrent set/get (mutex serialization)" {
 
     const Worker = struct {
         fn run(ks: *KVRedis, idx: usize, out: *bool) void {
-            // Per-thread allocator so concurrent RESP buffers don't race on a
-            // shared arena; only the shared `ks` socket is exercised concurrently.
+            // Per-thread allocator so concurrent RESP buffers do not race on a
+            // shared arena. Only the shared `ks` socket runs concurrently.
             var talloc = std.heap.ArenaAllocator.init(std.heap.page_allocator);
             defer talloc.deinit();
             var ctx: root.Context = undefined;
@@ -415,11 +410,11 @@ test "redis kvstore concurrent set/get (mutex serialization)" {
     }
 }
 
-// MySQL pool + TLS integration. Gated on MYSQL_TEST (set in CI and locally when
-// a MySQL/MariaDB is reachable). Exercises the pure-Zig client end-to-end:
+// MySQL pool and TLS integration. Gated on MYSQL_TEST (set in CI and locally when
+// MySQL/MariaDB is reachable). Exercises the pure-Zig client end to end:
 // connection pooling (connection reuse), typed row decode, and transaction
-// connection pinning. When MYSQL_SSL_MODE is `required`/`preferred` the TLS
-// upgrade path (std.crypto.tls) is exercised too.
+// connection pinning. With MYSQL_SSL_MODE set to `required` or `preferred`, it
+// also exercises the TLS upgrade path (std.crypto.tls).
 test "mysql pool, ssl and transaction integration" {
     if (envGet("MYSQL_TEST") == null) {
         std.debug.print("MYSQL_TEST not set, skipping mysql integration test\n", .{});
@@ -457,7 +452,7 @@ test "mysql pool, ssl and transaction integration" {
     });
     defer pool.deinit();
 
-    // Typed row decode over a pooled, optionally TLS-wrapped connection.
+    // Typed row decode over a pooled connection, optionally wrapped in TLS.
     const Row = struct { one: i64 };
     const conn = pool.acquireConn() catch {
         std.debug.print("mysql not reachable, skipping mysql integration test\n", .{});
@@ -476,8 +471,8 @@ test "mysql pool, ssl and transaction integration" {
     try std.testing.expect(second == first);
     pool.releaseConn(second);
 
-    // Transaction: begin pins a connection; every subsequent statement (and the
-    // commit) uses that same pinned connection.
+    // Transaction: `begin` pins a connection. Every later statement and the commit
+    // use that same pinned connection.
     try pool.begin();
     const pinned = try pool.acquireConn();
     try std.testing.expect(pinned == first);
@@ -485,10 +480,10 @@ test "mysql pool, ssl and transaction integration" {
     try pool.commit();
 }
 
-// Security regression: a value containing a backslash and a quote must round
-// trip exactly, and the trailing SQL in an injection attempt must stay inside
-// the string literal. The unit tests in mysql.zig cover the escaping function;
-// this drives the real server with the session mode it actually negotiated.
+// Security regression: a value with a backslash and a quote must round-trip
+// exactly, and trailing SQL in an injection attempt must stay inside the string
+// literal. The unit tests in mysql.zig cover the escaping function; this drives
+// the real server with the session mode it negotiated.
 test "mysql escaping round-trip with real server" {
     if (envGet("MYSQL_TEST") == null) {
         std.debug.print("MYSQL_TEST not set, skipping mysql escaping test\n", .{});

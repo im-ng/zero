@@ -13,7 +13,7 @@ pub const std_options: std.Options = .{
     .logFn = zero.logger.custom,
 };
 
-// Plain struct the Postgres mapper fills. `email` is nullable to match the
+// Plain struct that the Postgres mapper fills. `email` is nullable to match the
 // optional protobuf field and the nullable column.
 const User = struct {
     id: i64,
@@ -46,16 +46,15 @@ pub fn main(init: std.process.Init) !void {
 
     try app.get("/", index);
 
-    // Run the migration explicitly (app.run() does not auto-run migrations;
-    // re-runs are skipped via the zero_migrations bookkeeping table).
-    // `allocPrint` (unlike `utils.toStringFromInt`, which returns a borrowed
-    // subslice of a 256-byte buffer that must not be freed) yields an owned,
-    // freeable allocation.
+    // Run the migration explicitly; app.run() does not run migrations, and
+    // zero_migrations skips re-runs. Use `allocPrint`, which yields an owned,
+    // freeable allocation. `utils.toStringFromInt` returns a borrowed subslice of
+    // a 256-byte buffer that must not be freed.
     const key = try std.fmt.allocPrint(app.container.allocator, "{d}", .{createProtoUsersMigration.migrationNumber});
     try app.addMigration(key, createProtoUsersMigration);
     try app.runMigrations();
-    // Free the key up front: `app.run()` below tears down via `std.process.exit`
-    // on leak detection, which skips `defer`, so an explicit free is required.
+    // Free the key up front. On leak detection, `app.run()` below tears down via
+    // `std.process.exit`, which skips `defer`, so free it explicitly.
     // `addMigration` keeps its own duped copy, so this is safe.
     app.container.allocator.free(key);
 
@@ -68,7 +67,7 @@ pub fn main(init: std.process.Init) !void {
 
     try app.run();
 
-    // Bail out if leak detected on load test
+    // Bail out if the load test detects a leak.
     if (gpa.detectLeaks() > 0) {
         std.process.exit(1);
     }
@@ -91,13 +90,13 @@ fn index(ctx: *Context) !void {
     ;
 }
 
-// Copies a mapped row into a protobuf message. Both `email` fields are
-// `?[]const u8`, so this is a straight assignment.
+// Copy a mapped row into a protobuf message. Both `email` fields are
+// `?[]const u8`, so a direct assignment works.
 fn toProto(u: User) crud.User {
     return .{ .id = u.id, .name = u.name, .email = u.email };
 }
 
-// Reads the `:id` path param, returning null (and setting 400) on parse error.
+// Read the `:id` path parameter. Return null and set 400 on a parse error.
 fn parseId(ctx: *Context) ?i64 {
     const id_str = ctx.param("id");
     return std.fmt.parseInt(i64, id_str, 10) catch {
@@ -212,8 +211,8 @@ fn updateUser(ctx: *Context) !void {
 fn deleteUser(ctx: *Context) !void {
     const id = parseId(ctx) orelse return;
 
-    // Postgres reports the deleted row via RETURNING; `rowsAffected()` is not
-    // reliably populated for this dialect, so detect the delete this way.
+    // Postgres reports the deleted row via RETURNING. `rowsAffected()` is not
+    // reliable for this dialect, so detect the delete this way.
     const row = (try ctx.SQL.queryRow(
         ctx,
         User,

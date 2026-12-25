@@ -3,10 +3,11 @@ const root = @import("../../zero.zig");
 const zul = root.zul;
 const utils = root.utils;
 
-/// ClickHouse columnar OLAP SQL backend (HTTP API via `zul`). ClickHouse speaks a
-/// full SQL dialect over its HTTP interface (`:8123`), so it reuses the relational
-/// `Datasource`/`ctx.SQL` surface like SQLite/Postgres/DuckDB. No native driver or
-/// C library is required — the persistent `zul.http.Client` carries every query.
+/// ClickHouse columnar OLAP SQL backend over HTTP through `zul`. ClickHouse
+/// provides a full SQL dialect on its HTTP interface (`:8123`), so it reuses
+/// the relational `Datasource` and `ctx.SQL` interface like SQLite, Postgres,
+/// and DuckDB. It needs no native driver or C library; one persistent
+/// `zul.http.Client` handles every query.
 pub const ClickHouse = struct {
     allocator: std.mem.Allocator,
     client: zul.http.Client,
@@ -14,11 +15,11 @@ pub const ClickHouse = struct {
     database: []const u8,
     user: ?[]const u8,
     password: ?[]const u8,
-    // Last upstream failure, surfaced thread-safely via `lastError()`. The
-    // HTTP status and an `ErrorKind` are stored atomically (no shared heap
-    // buffer), so concurrent requests and the health probe can read them
-    // without a lock or a use-after-free. Both are reset at the start of each
-    // call, so `lastError()` reflects only the most recent attempt.
+    // Last upstream failure, read safely from any thread by `lastError()`. This
+    // stores the HTTP status and an `ErrorKind` atomically, with no shared heap
+    // buffer. Concurrent requests and the health probe can read them without a
+    // lock or use-after-free. Each call resets both values at its start, so
+    // `lastError()` reflects only the most recent attempt.
     last_status: std.atomic.Value(u16) = std.atomic.Value(u16).init(0),
     last_kind: std.atomic.Value(u8) = std.atomic.Value(u8).init(0),
 
@@ -40,8 +41,8 @@ pub const ClickHouse = struct {
         return self;
     }
 
-    /// Run `sql` over HTTP and return the raw response body, owned by `alloc`.
-    /// Caller frees.
+    /// Run `sql` over HTTP and return the raw response body allocated with `alloc`.
+    /// The caller frees it.
     pub fn runRaw(self: *ClickHouse, alloc: std.mem.Allocator, sql: []const u8) ![]u8 {
         self.last_status.store(0, .monotonic);
         self.last_kind.store(@backingInt(root.Error.ErrorKind.none), .monotonic);
@@ -76,9 +77,10 @@ pub const ClickHouse = struct {
         return try alloc.dupe(u8, sb.buf[0..sb.pos]);
     }
 
-    /// Build the final SQL from a `comptime` statement plus a tuple of positional
-    /// `?` bind arguments, which ClickHouse HTTP does not support natively. `?`
-    /// placeholders are replaced left-to-right with SQL-literal-escaped values.
+    /// Build the final SQL from a comptime statement and a tuple of positional `?`
+    /// bind arguments. ClickHouse HTTP does not support bound parameters natively,
+    /// so this replaces each `?` from left to right with a SQL-literal-escaped
+    /// value.
     fn interpolate(self: *ClickHouse, comptime stmt: []const u8, args: anytype) ![]u8 {
         const ArgType = @TypeOf(args);
         if (comptime @typeInfo(ArgType) != .@"struct") return self.allocator.dupe(u8, stmt);
@@ -93,7 +95,7 @@ pub const ClickHouse = struct {
             }
             try appendLiteral(&buf, @field(args, field_name));
         }
-        // Trailing text after the final `?` (if any).
+        // Append trailing text after the final `?`, if present.
         if (it.next()) |part| {
             try buf.appendSlice(part);
         }
@@ -142,9 +144,9 @@ pub const ClickHouse = struct {
         }
     }
 
-    /// Parse the `FORMAT JSON` response (`{"meta":[...],"data":[...],"rows":N}`)
-    /// into a slice of `Type`, owned by `alloc`. The rows reference memory
-    /// allocated by the JSON parser, which is freed with the request arena.
+    /// Parse a `FORMAT JSON` response (`{"meta":[...],"data":[...],"rows":N}`)
+    /// into a `Type` slice allocated with `alloc`. The rows reference memory from
+    /// the JSON parser, which the request arena frees.
     fn parseRows(comptime Type: type, alloc: std.mem.Allocator, body: []const u8) ![]Type {
         const Wrapper = struct { data: []Type };
         const parsed = try std.json.parseFromSlice(
@@ -153,7 +155,7 @@ pub const ClickHouse = struct {
             body,
             .{ .ignore_unknown_fields = true, .allocate = .alloc_always },
         );
-        // Do not call parsed.deinit(): it would free the rows we return. The
+        // Do not call `parsed.deinit()`: it would free the returned rows. The
         // underlying arena is released with the request allocator.
         return parsed.value.data;
     }
@@ -196,8 +198,8 @@ pub const ClickHouse = struct {
         return @intCast(list.items.len);
     }
 
-    /// Execute a write statement (INSERT/UPDATE/DDL). ClickHouse HTTP returns a
-    /// summary, not a last-insert-id; we return 0 (eventually-consistent).
+    /// Execute a write statement (INSERT, UPDATE, or DDL). ClickHouse HTTP returns
+    /// a summary and no last insert ID, so this returns 0 for eventual consistency.
     pub fn execWithContext(self: *ClickHouse, ctx: *root.Context, comptime stmt: []const u8, args: anytype) !i64 {
         const sql = try self.interpolate(stmt, args);
         defer self.allocator.free(sql);
@@ -215,8 +217,8 @@ pub const ClickHouse = struct {
         return 0;
     }
 
-    /// ClickHouse has no transactions over its HTTP interface; these are no-ops
-    /// (dialect-aware relaxation).
+    /// ClickHouse has no transactions over HTTP, so the transaction methods are
+    /// no-ops. This is a dialect-aware relaxation.
     pub fn begin(self: *ClickHouse) !void {
         _ = self;
     }
@@ -229,10 +231,10 @@ pub const ClickHouse = struct {
         _ = self;
     }
 
-    /// Thread-safe last-failure accessor. Returns `null` when the most recent
-    /// attempt succeeded (or none has been made). `code` names the `ErrorKind`
-    /// and `status` is the last HTTP status (0 for non-HTTP). The returned
-    /// struct is a copy with no shared heap buffer, so it is safe to read.
+    /// Return the last failure in a thread-safe way, or `null` when the most recent
+    /// attempt succeeded or no attempt ran. `code` names the `ErrorKind`, and
+    /// `status` is the last HTTP status (0 for non-HTTP failures). The result is a
+    /// copy with no shared heap buffer, so it is safe to read.
     pub fn lastError(self: *ClickHouse) ?root.Error.DataSourceError {
         const kind = @as(root.Error.ErrorKind, @fromBackingInt(@intCast(self.last_kind.load(.monotonic))));
         if (kind == .none) return null;
@@ -243,8 +245,8 @@ pub const ClickHouse = struct {
         };
     }
 
-    /// Free the handle and its allocated strings. Call once the backend is no
-    /// longer referenced (the persistent `zul` client is closed too).
+    /// Free the handle, its allocated strings, and the persistent `zul` client.
+    /// Call this once no code references the backend.
     pub fn deinit(self: *ClickHouse, allocator: std.mem.Allocator) void {
         self.client.deinit();
         allocator.free(self.url);
@@ -258,8 +260,6 @@ pub const ClickHouse = struct {
         allocator.destroy(self);
     }
 };
-
-// ===================== Tests =====================
 
 test "ClickHouse interpolates ? binds and escapes strings" {
     const alloc = std.testing.allocator;
@@ -296,17 +296,18 @@ test "ClickHouse interpolate handles all arg types" {
     defer alloc.free(a);
     try std.testing.expectEqualStrings("SELECT 7 1.5 true", a);
 
-    // null optional -> NULL
+    // A null optional becomes `NULL`.
     const b = try ch.interpolate("WHERE x = ?", .{@as(?i64, null)});
     defer alloc.free(b);
     try std.testing.expectEqualStrings("WHERE x = NULL", b);
 
-    // non-null optional -> inlined value
+    // A non-null optional becomes its inlined value.
     const c = try ch.interpolate("WHERE x = ?", .{@as(?i64, 3)});
     defer alloc.free(c);
     try std.testing.expectEqualStrings("WHERE x = 3", c);
 
-    // string literal (array pointer) escapes embedded quotes + trailing text
+    // A string literal (array pointer) escapes embedded quotes and keeps text
+    // after the final placeholder.
     const d = try ch.interpolate("name = ? AND active = 1", .{"o'brien"});
     defer alloc.free(d);
     try std.testing.expectEqualStrings("name = 'o''brien' AND active = 1", d);

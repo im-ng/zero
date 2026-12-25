@@ -83,7 +83,7 @@ pub fn main(init: std.process.Init) !void {
 
     try app.run();
 
-    // Bail out if leak detected on load test
+    // Bail out if a leak is detected on load test.
     if (gpa.detectLeaks() > 0) {
         std.process.exit(1);
     }
@@ -120,9 +120,9 @@ pub fn textResponse(ctx: *Context) !void {
 }
 
 // Minimal protobuf endpoint. The `protobuf` module is re-exported by `zero`
-// (`zero.protobuf`), but a tiny hand-encoded message keeps this example free of
-// generated structs.
-// TestMsg { value: string } field 1, wire type 2 (length-delimited).
+// (`zero.protobuf`), but this tiny hand-encoded message keeps the example free
+// of generated structs. `TestMsg { value: string }` is field 1, wire type 2
+// (length-delimited).
 fn protoBytes() [7]u8 {
     return [_]u8{ 0x0a, 0x05, 'h', 'e', 'l', 'l', 'o' };
 }
@@ -145,7 +145,7 @@ pub fn filestoreGet(ctx: *Context) !void {
         const qs = ctx.request.?.query() catch break :blk "seed";
         break :blk qs.get("key") orelse "seed";
     };
-    const got = (try ctx.GetFileFromStore("local", key)) orelse "";
+    const got = (try ctx.getFileFromStore("local", key)) orelse "";
     ctx.response.header("content-type", "application/octet-stream");
     ctx.response.setStatus(.ok);
     try ctx.response.writer().writeAll(got);
@@ -154,15 +154,15 @@ pub fn filestoreGet(ctx: *Context) !void {
 pub fn filestorePost(ctx: *Context) !void {
     const payload = "filestore-payload";
     const key = try utils.combine(ctx.allocator, "k-{d}", .{std.c.getpid()});
-    try ctx.SaveFileToStore("local", key, payload);
-    const got = (try ctx.GetFileFromStore("local", key)) orelse {
+    try ctx.saveFileToStore("local", key, payload);
+    const got = (try ctx.getFileFromStore("local", key)) orelse {
         ctx.response.setStatus(.internal_server_error);
         return;
     };
     ctx.response.header("content-type", "application/octet-stream");
     ctx.response.setStatus(.ok);
     try ctx.response.writer().writeAll(got);
-    try ctx.DeleteFileFromStore("local", key);
+    try ctx.deleteFileFromStore("local", key);
 }
 
 pub fn keys(ctx: *Context) !void {
@@ -207,7 +207,7 @@ pub fn dbResponse(ctx: *Context) !void {
     }
 }
 
-// --- time-series (InfluxDB) ---
+// Time-series (InfluxDB).
 
 pub fn tsWrite(ctx: *Context) !void {
     if (ctx.Timeseries) |ts| {
@@ -344,8 +344,8 @@ pub fn couchbaseGet(ctx: *Context) !void {
 }
 
 /// Surface an upstream datasource failure as an explicit error response. The
-/// datasource no longer logs; status + message come from `detail` (read via the
-/// backend/interface `lastError()` accessor). Returns `true` when handled.
+/// datasource does not log, so status and message come from `detail` (read
+/// through `lastError()`). Returns `true` when handled.
 fn respondUpstreamError(ctx: *Context, detail: ?zero.Error.DataSourceError) bool {
     const d = detail orelse return false;
     ctx.response.setStatus(switch (d.status) {

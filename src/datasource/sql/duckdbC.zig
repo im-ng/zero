@@ -1,8 +1,8 @@
 const std = @import("std");
 
 /// Minimal C bindings for the DuckDB C API (amalgamated `duckdb.h`). Declared
-/// explicitly (rather than via `@cImport`) to keep the build fast and avoid
-/// translate-c churn. The shared library is linked from `libs/libduckdb.so`
+/// explicitly instead of with `@cImport` to keep the build fast and avoid
+/// translate-c churn. The shared library links from `libs/libduckdb.so`
 /// (see `build.zig`).
 pub const idx_t = u64;
 pub const duckdb_state = c_int;

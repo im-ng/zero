@@ -1,23 +1,23 @@
 const std = @import("std");
 
 /// Global monotonic count of label-set updates dropped because a capped
-/// metric's distinct-label budget was exhausted. Emitted by the metrics writer
-/// as the single `otel_metric_overflow` Prometheus series so operators can see
-/// when the cap is silently folding series away.
+/// metric's distinct-label budget was exhausted. The metrics writer emits it as
+/// the single `otel_metric_overflow` Prometheus series, so operators can see when
+/// the cap folds series away.
 pub var overflow_total: std.atomic.Value(u64) = std.atomic.Value(u64).init(0);
 
 fn recordOverflow() void {
     _ = overflow_total.fetchAdd(1, .monotonic);
 }
 
-/// Current overflow count (label sets dropped due to a cap).
+/// Current overflow count: label sets dropped because of a cap.
 pub fn overflowCount() u64 {
     return overflow_total.load(.monotonic);
 }
 
-/// Deterministic hash of a label struct so we can track distinct label sets
-/// without storing the labels themselves. Slice fields hash their bytes, so
-/// two label sets that render identically collide to the same key.
+/// Deterministic hash of a label struct, so distinct label sets can be tracked
+/// without storing the labels. Slice fields hash their bytes, so label sets that
+/// render identically map to the same key.
 fn hashLabels(labels: anytype) u64 {
     var hasher = std.hash.Wyhash.init(0);
     const ti = @typeInfo(@TypeOf(labels));
@@ -37,7 +37,7 @@ fn hashValue(hasher: *std.hash.Wyhash, v: anytype) void {
         .@"enum" => hasher.update(std.mem.asBytes(&@backingInt(v))),
         .pointer => |p| if (p.size == .slice) {
             // Hash the length before the bytes so `{.a = "ab",.b = "c" }` and
-            // `{.a = "a",.b = "bc" }` don't collide
+            // `{.a = "a",.b = "bc" }` do not collide.
             hasher.update(std.mem.asBytes(&v.len));
             hasher.update(std.mem.sliceAsBytes(v));
         } else {
@@ -52,10 +52,10 @@ fn hashValue(hasher: *std.hash.Wyhash, v: anytype) void {
     }
 }
 
-/// Wraps a labeled metric (counter or histogram) so that, once it has stored
-/// `cap` distinct label sets, any further *new* label set is dropped and folded
-/// into `overflow_total` instead of being retained. This caps the per-metric
-/// label cardinality in memory without touching the vendored metrics library.
+/// Wrap a labeled metric (counter or histogram). After it stores `cap` distinct
+/// label sets, any new label set is dropped and counted in `overflow_total`
+/// instead of being retained. This caps per-metric label cardinality in memory
+/// without changes to the vendored metrics library.
 fn Cap(comptime Vec: type, comptime is_counter: bool) type {
     return struct {
         vec: Vec,
@@ -64,9 +64,9 @@ fn Cap(comptime Vec: type, comptime is_counter: bool) type {
         alloc: std.mem.Allocator,
         io: std.Io,
         lock: std.Io.RwLock,
-        // Last hash that was confirmed present in `seen`, plus a validity flag so
-        // a repeated label set (the common fixed-route case) can skip the map and
-        // both locks entirely. Guarded by `last_hash_valid`'s acquire/release pair.
+        // Last hash confirmed present in `seen`, plus a validity flag. A repeated
+        // label set (the common fixed-route case) then skips the map and both
+        // locks. `last_hash_valid` uses an acquire/release pair.
         last_hash: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
         last_hash_valid: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
 
@@ -81,20 +81,20 @@ fn Cap(comptime Vec: type, comptime is_counter: bool) type {
             };
         }
 
-        // Returns true when this label set is brand new and the cap is already
-        // exhausted, meaning the update should be dropped.
+        // Return true when this label set is new and the cap is exhausted, which
+        // means the update must be dropped.
         fn gate(self: *@This(), labels: anytype) bool {
             const c = self.cap orelse return false;
             const h = hashLabels(labels);
 
             // Steady-state fast path: a remembered hash is always present in
-            // `seen`, so a match is authoritative. This keeps the per-request
-            // metric update free of locks after the first request for a label set.
+            // `seen`, so a match is authoritative. This keeps metric updates
+            // lock-free after the first request for a label set.
             if (self.last_hash_valid.load(.acquire) and self.last_hash.load(.monotonic) == h) {
                 return false;
             }
 
-            // Known label sets only need the shared (read) lock. The old code took
+            // Known label sets need only the shared read lock. The old code took
             // an exclusive lock on every update, which serialized the request path.
             const known = blk: {
                 self.lock.lockShared(self.io) catch return false;
@@ -110,7 +110,7 @@ fn Cap(comptime Vec: type, comptime is_counter: bool) type {
             defer self.lock.unlock(self.io);
 
             // Another thread may have inserted this label set while we waited for
-            // the exclusive lock, so re-check before applying the cap.
+            // the exclusive lock. Re-check before applying the cap.
             if (self.seen.contains(h)) {
                 self.remember(h);
                 return false;
@@ -119,16 +119,16 @@ fn Cap(comptime Vec: type, comptime is_counter: bool) type {
                 recordOverflow();
                 return true;
             }
-            // On allocation failure, fail open: emit the metric rather than drop
-            // it. The cap is a memory guard, not a correctness gate.
+            // On allocation failure, fail open and emit the metric rather than
+            // drop it. The cap is a memory guard, not a correctness gate.
             self.seen.put(h, {}) catch return false;
             self.remember(h);
             return false;
         }
 
         fn remember(self: *@This(), h: u64) void {
-            // Store the hash before publishing `valid`; readers load `valid` with
-            // acquire so they never pair a true flag with a stale hash.
+            // Store the hash before publishing `valid`. Readers load `valid` with
+            // acquire, so they never pair a true flag with a stale hash.
             self.last_hash.store(h, .monotonic);
             self.last_hash_valid.store(true, .release);
         }
@@ -209,16 +209,13 @@ test "cap gate drops only new label sets past the limit" {
     var metric = CapCounter(TestCounter).init(std.testing.allocator, std.testing.io, .{}, 2);
     defer metric.deinit();
 
-    // Fill the cap with two distinct label sets.
     try metric.incrBy(Label{ .path = "/json", .status = 200 }, 1);
     try metric.incrBy(Label{ .path = "/text", .status = 200 }, 1);
 
     const before = overflowCount();
-    // A new set past the cap is dropped and counted.
     try metric.incrBy(Label{ .path = "/new", .status = 200 }, 1);
     try std.testing.expectEqual(before + 1, overflowCount());
 
-    // A known set keeps flowing after the cap is full.
     try metric.incrBy(Label{ .path = "/json", .status = 200 }, 1);
     try std.testing.expectEqual(before + 1, overflowCount());
     try std.testing.expectEqual(@as(u64, 3), metric.vec.total);

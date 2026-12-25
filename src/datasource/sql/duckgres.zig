@@ -4,14 +4,14 @@ const utils = root.utils;
 const constants = root.constants;
 const pgz = root.pgz;
 
-/// Wired (network) DuckDB client.
-/// DuckDB core ships no first-party wire-protocol server, so this client speaks the
-/// PostgreSQL wire protocol to a DuckDB PG-wire front-end (e.g. duckgres / PostDuck)
-/// using zero's pure-Zig `pgz` Postgres client. That keeps the duckdb C library out
-/// of the link and lets any DuckDB instance be reached over the network. SQL is sent
-/// verbatim in the DuckDB dialect; `pgz` is dialect-agnostic at the protocol layer,
-/// so no Postgres-specific translation is applied. It is selected at startup via
-/// `DB_DIALECT=duckgres` and exposed on the request context as `ctx.SQL`.
+/// Wired (network) DuckDB client. DuckDB core ships no first-party
+/// wire-protocol server, so this client speaks the PostgreSQL wire protocol to
+/// a DuckDB PG-wire front end (e.g. duckgres, PostDuck) through zero's pure-Zig
+/// `pgz` Postgres client. This keeps the duckdb C library out of the link and
+/// reaches any DuckDB instance over the network. SQL is sent verbatim in the
+/// DuckDB dialect; `pgz` is dialect-agnostic at the protocol layer, so no
+/// Postgres-specific translation runs. Select it at startup with
+/// `DB_DIALECT=duckgres`; it is exposed on the request context as `ctx.SQL`.
 pub const DuckGres = struct {
     sql: *pgz.Pool,
     log: *root.logger,
@@ -24,16 +24,16 @@ pub const DuckGres = struct {
 
     const Self = @This();
 
-    /// Hard ceiling on rows a single query may materialize in memory. A result set
-    /// larger than this is a runaway query (missing LIMIT) and must fail fast
-    /// rather than grow the allocator without bound.
+    /// Hard ceiling on rows one query may materialize in memory. A larger result
+    /// set is a runaway query (missing LIMIT) and must fail fast instead of
+    /// growing the allocator without bound.
     const max_query_rows: usize = 10_000;
 
-    /// Build a wired DuckDB client: a connection pool that talks the Postgres wire
-    /// protocol to a DuckDB PG-wire front-end. `opts` is the same `pgz.Pool.Opts`
-    /// the Postgres backend builds from the shared `DB_*` configuration, so the
-    /// two share one connection-config surface. The pool borrows `allocator` for
-    /// its lifetime; release it with `deinit`.
+    /// Build a wired DuckDB client over a connection pool that speaks the
+    /// Postgres wire protocol. `opts` is the same `pgz.Pool.Opts` that Postgres
+    /// builds from shared `DB_*` config, so both share one connection-config
+    /// surface. The pool borrows `allocator` for its lifetime; release it with
+    /// `deinit`.
     pub fn create(allocator: std.mem.Allocator, opts: pgz.Pool.Opts, l: *root.logger, m: *root.metricz) !*DuckGres {
         const source = try allocator.create(DuckGres);
         errdefer allocator.destroy(source);
@@ -55,7 +55,7 @@ pub const DuckGres = struct {
         return source;
     }
 
-    /// Close the pool and free the client struct.
+    /// Close the pool.
     pub fn deinit(self: *DuckGres) void {
         self.sql.deinit();
     }
@@ -72,19 +72,19 @@ pub const DuckGres = struct {
         return self.rows;
     }
 
-    /// Single typed row. `null` when the query matches no rows. Decodes into `Type`
-    /// using the request allocator so the caller owns the result.
+    /// Return one typed row, or `null` when no rows match. Decode into `Type`
+    /// with the request allocator so the caller owns the result.
     pub fn queryRow(self: *Self, ctx: *root.Context, comptime Type: type, comptime query: []const u8, args: anytype) !?Type {
         return self.queryRowContext(ctx, Type, query, args);
     }
 
-    /// All rows decoded into `Type`, owned by the request allocator and capped at
-    /// `max_query_rows` to fail fast on runaway result sets.
+    /// Return all rows decoded into `Type`. The request allocator owns them.
+    /// Cap the result at `max_query_rows` to fail fast on runaway result sets.
     pub fn queryRows(self: *Self, ctx: *root.Context, comptime Type: type, comptime query: []const u8, args: anytype) ![]Type {
         return self.queryRowsContext(ctx, Type, query, args);
     }
 
-    /// Context-aware `queryRow`; the request allocator owns the decoded row.
+    /// Context-aware `queryRow`. The request allocator owns the decoded row.
     pub fn queryRowContext(self: *Self, ctx: *root.Context, comptime Type: type, comptime query: []const u8, args: anytype) !?Type {
         const start = utils.nowMonotonic();
         const conn = try self.acquireConn();
@@ -103,15 +103,15 @@ pub const DuckGres = struct {
         self.recordMetrics(duration, query, "select");
 
         if (maybe) |*row| {
-            // A row deinit error after a successful parse is harmless and must not
-            // shadow the already-decoded value.
+            // A row deinit error after a successful parse is harmless. Do not
+            // let it shadow the decoded value.
             defer row.deinit() catch {};
             return try row.to(Type, .{ .allocator = ctx.allocator });
         }
         return null;
     }
 
-    /// Context-aware `queryRows`; the request allocator owns the returned slice.
+    /// Context-aware `queryRows`. The request allocator owns the slice.
     pub fn queryRowsContext(self: *Self, ctx: *root.Context, comptime Type: type, comptime query: []const u8, args: anytype) ![]Type {
         const start = utils.nowMonotonic();
         const conn = try self.acquireConn();
@@ -139,7 +139,7 @@ pub const DuckGres = struct {
         return try list.toOwnedSlice();
     }
 
-    /// Append typed rows into `list`; returns the number of rows appended.
+    /// Append typed rows to `list` and return the number of rows appended.
     pub fn selectSlice(self: *Self, ctx: *root.Context, comptime Type: type, list: *std.array_list.Managed(Type), comptime query: []const u8, args: anytype) !i64 {
         const rows = try self.queryRowsContext(ctx, Type, query, args);
         for (rows) |r| {
@@ -148,8 +148,8 @@ pub const DuckGres = struct {
         return @intCast(list.items.len);
     }
 
-    /// Execute a write; returns the command's affected/returned count, which is
-    /// also stored as `rowsAffected` so the delete handler can report success.
+    /// Execute a write and return the command's affected or returned count. Store
+    /// that count as `rowsAffected` so the delete handler can report success.
     pub fn execWithContext(self: *Self, ctx: *root.Context, comptime query: []const u8, args: anytype) !i64 {
         _ = ctx;
         const start = utils.nowMonotonic();
@@ -168,10 +168,10 @@ pub const DuckGres = struct {
         const duration: f32 = utils.elapsedMs(start);
         self.recordMetrics(duration, query, "exec");
 
-        // `pgz` returns the command tag (affected row count) for writes. Store it as
-        // the affected-row count so `rowsAffected` reflects reality (the Postgres
-        // backend leaves `rows` at 0, which would make `DELETE` report "not found");
-        // the duckgres path is correct.
+        // `pgz` returns the command tag (affected row count) for writes. Store it
+        // as the affected-row count so `rowsAffected` reflects reality. The
+        // Postgres backend leaves `rows` at 0, which would make `DELETE` report
+        // "not found".
         self.rows = if (id) |v| @as(usize, @intCast(v)) else 0;
         self.last_id = id orelse 0;
         return self.last_id;
@@ -187,8 +187,8 @@ pub const DuckGres = struct {
         self.sql.release(conn);
     }
 
-    /// Start a transaction. Subsequent `exec`/`query*` run on one pinned
-    /// connection until `commit`/`rollback`.
+    /// Start a transaction. Later `exec` and `query*` calls run on one pinned
+    /// connection until `commit` or `rollback`.
     pub fn begin(self: *Self) !void {
         if (self.transaction_conn != null) return error.AlreadyInTransaction;
         const conn = try self.sql.acquire();
@@ -212,8 +212,8 @@ pub const DuckGres = struct {
 
     pub fn rollback(self: *Self) void {
         if (self.transaction_conn) |conn| {
-            // A failed rollback cannot be recovered here; the connection is
-            // released regardless, so the error is intentionally ignored.
+            // A failed rollback cannot be recovered here. Release the connection
+            // regardless, so ignore the error.
             _ = conn.exec("ROLLBACK", .{}) catch {};
             self.sql.release(conn);
             self.transaction_conn = null;

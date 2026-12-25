@@ -68,7 +68,7 @@ pub fn create(container: *root.container, config: *const natsConfig) !*NATS {
         const subjects = subjects_buf[0..count];
 
         _ = c.js.?.createStream(.{ .name = config.stream, .subjects = subjects }) catch |err| {
-            // a stream with the same name may already exist; treat that as ok.
+            // A stream with the same name may already exist; treat that as OK.
             if (err != error.StreamExists) {
                 container.log.Any(container.allocator, err);
             }
@@ -105,8 +105,8 @@ pub fn create(container: *root.container, config: *const natsConfig) !*NATS {
 }
 
 pub fn destroy(self: *Self) void {
-    // Stop the consumer loop, join it, then free the client it was using. The old
-    // order freed `client` while the thread was still reading it (use-after-free,
+    // Stop the consumer loop, join it, then free the client it was using. The
+    // old order freed `client` while the thread still read it (use-after-free).
     self.signal.store(false, .release);
     if (self.subscriber.items.len > 0) {
         self.thread.join();
@@ -115,7 +115,7 @@ pub fn destroy(self: *Self) void {
 }
 
 pub fn Publish(self: *Self, subject: []const u8, payload: []const u8) !void {
-    // Serialize concurrent publishes from HTTP handlers / cron.
+    // Serialize concurrent publishes from HTTP handlers and cron.
     self.mu.lockUncancelable(self.container.io);
     defer self.mu.unlock(self.container.io);
     return try self.client.publish(subject, payload);
@@ -169,7 +169,7 @@ fn dispatch(self: *Self, subject: []const u8, payload: []const u8, hook: *const 
     };
     context.message = .{ .nats = &message };
 
-    // Retry the handler a few times; on a poison message, dead-letter it to
+    // Retry the handler a few times. On a poison message, dead-letter it to
     // `<subject>.dlq`.
     var attempt: u32 = 0;
     const max_attempts: u32 = constants.DEFAULT_PUBSUB_MAX_ATTEMPTS;
@@ -201,8 +201,8 @@ fn readJetStream(self: *Self, sub: natsSubscriber) !void {
                 continue;
             }
             self.container.log.Any(self.container.allocator, err);
-            // The nats client reconnects automatically; pause and retry rather than
-            // abandoning the stream consumer.
+            // The nats client reconnects automatically, so pause and retry
+            // instead of abandoning the stream consumer.
             std.Io.sleep(self.container.io, std.Io.Duration.fromSeconds(2), .awake) catch {};
             continue;
         };
@@ -215,15 +215,15 @@ fn readJetStream(self: *Self, sub: natsSubscriber) !void {
         const payload = msg.data();
         self.dispatch(subject, payload, sub.exec);
         msg.ack() catch {};
-        // NOTE: do not call msg.deinit() here — result.deinit() (deferred above)
-        // owns and frees all JsMsg buffers. Calling it again double-frees.
+        // Do not call `msg.deinit()` here: the deferred `result.deinit()` above
+        // owns and frees all JsMsg buffers. A second call would double-free.
     }
 }
 
 fn readCore(self: *Self, sub: natsSubscriber) !void {
     while (self.signal.load(.monotonic)) {
-        // (Re)subscribe; on a dropped connection the subscription is gone so we
-        // re-establish it each time the inner loop bails out on error.
+        // (Re)subscribe. After a dropped connection the subscription is gone,
+        // so re-establish it each time the inner loop bails out on error.
         const s = self.client.subscribeSync(sub.topic) catch |err| {
             self.container.log.Any(self.container.allocator, err);
             std.Io.sleep(self.container.io, std.Io.Duration.fromSeconds(2), .awake) catch {};

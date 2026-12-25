@@ -6,7 +6,6 @@ const container = root.container;
 const migration = root.migration;
 const migrate = root.migrate;
 const utils = root.utils;
-const dateTime = root.zdt.Datetime;
 
 const zeroTable = struct {
     epoch: i64,
@@ -35,7 +34,7 @@ const migrationTableSQLite =
     \\ )
 ;
 
-/// ClickHouse has no transaction support and requires an explicit engine;
+/// ClickHouse has no transaction support and requires an explicit engine.
 /// `MergeTree ORDER BY epoch` gives a usable primary-ordering table.
 const migrationTableClickHouse =
     \\ CREATE TABLE IF NOT EXISTS zero_migrations (
@@ -46,9 +45,9 @@ const migrationTableClickHouse =
     \\ ) ENGINE = MergeTree() ORDER BY epoch
 ;
 
-/// MySQL/MariaDB: InnoDB with MySQL column types. Like the SQLite shape but
-/// without Postgres `SERIAL`/named constraints; uses `?` placeholders (same as
-/// sqlite/duckdb/clickhouse) for the insert path.
+/// MySQL/MariaDB table: MySQL column types, without Postgres `SERIAL` or named
+/// constraints. Uses `?` placeholders (same as sqlite/duckdb/clickhouse) for the
+/// insert path.
 const migrationTableMySQL =
     \\ CREATE TABLE IF NOT EXISTS zero_migrations (
     \\ epoch BIGINT NOT NULL,
@@ -81,7 +80,7 @@ pub fn checkAndCreateMigrationTable(ctx: *Context) !void {
         };
         ctx.info("migration table created");
     } else if (std.mem.eql(u8, "duckdb", dialect)) {
-        // DuckDB understands the SQLite-shaped DDL above.
+        // DuckDB accepts the SQLite-shaped DDL above.
         _ = ctx.SQL.exec(ctx, migrationTableSQLite, .{}) catch |err| {
             var buffer: []u8 = undefined;
             buffer = try ctx.allocator.alloc(u8, 100);
@@ -114,8 +113,8 @@ pub fn lastMigration(ctx: *Context) !i64 {
     if (std.mem.eql(u8, "postgres", dialect) or std.mem.eql(u8, "duckgres", dialect)) {
         const result = try ctx.SQL.queryRowContext(ctx, zeroTable, lastMigrationRecord, .{});
         if (result) |r| {
-            // pg dupes the text columns (`execution`, `start_time`) into
-            // `ctx.allocator`; free them before returning the scalar we care about.
+            // pg duplicates the text columns (`execution`, `start_time`) into
+            // `ctx.allocator`. Free them before returning the scalar.
             defer {
                 ctx.allocator.free(r.execution);
                 ctx.allocator.free(r.start_time);
@@ -141,15 +140,15 @@ pub fn insertMigration(ctx: *Context, m: *const migrate, duration: u64) !i64 {
     const epoch = m.migrationNumber;
     const status = "UP";
     const startTime = try utils.sqlTimestampz(ctx.allocator);
-    // `sqlTimestampz` returns a caller-owned buffer; free it once the bind is done.
+    // `sqlTimestampz` returns a caller-owned buffer. Free it after the bind.
     defer ctx.allocator.free(startTime);
 
     if (std.mem.eql(u8, "postgres", dialect) or std.mem.eql(u8, "duckgres", dialect)) {
         return try ctx.SQL.exec(ctx, insertMigrationRecordPostgres, .{ epoch, status, startTime, duration });
     }
 
-    // sqlite / duckdb / clickhouse share `?` positional placeholders; ClickHouse
-    // interpolates them, duckdb/sqlite bind them.
+    // sqlite, duckdb, and clickhouse share `?` positional placeholders. ClickHouse
+    // interpolates them; duckdb and sqlite bind them.
     _ = ctx.SQL.exec(
         ctx,
         "INSERT INTO zero_migrations (epoch, execution, start_time, duration) VALUES (?, ?, ?, ?)",
@@ -163,7 +162,3 @@ pub fn insertMigration(ctx: *Context, m: *const migrate, duration: u64) !i64 {
 
     return ctx.SQL.lastInsertRowID();
 }
-
-// pub fn commitExecution(c: *container) !void {}
-
-// pub fn rollbackExecution(c: *container) !void {}

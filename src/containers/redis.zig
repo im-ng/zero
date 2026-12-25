@@ -56,9 +56,8 @@ pub fn loadRedis(c: *Container) !void {
         try std.Io.net.IpAddress.resolve(utils.io, hostname, portInt);
 
     // Startup resilience: transient Redis unavailability during orchestrated
-    // bring-up (sidecar not ready, DNS, brief outage) must not hard-fail the
-    // whole process. Retry with exponential backoff before giving up. (Replaces
-    // the old `std.process.exit(1)` on connect failure.)
+    // bring-up (sidecar not ready, DNS, brief outage) must not fail the process.
+    // Retry with exponential backoff before giving up.
     const max_retries: usize = blk: {
         const v = c.config.getAsInt("REDIS_CONNECT_RETRIES") catch 0;
         break :blk if (v == 0) 5 else @as(usize, v);
@@ -85,10 +84,10 @@ pub fn loadRedis(c: *Container) !void {
         };
 
         c.rdz = try rdzDatasource.create(c.allocator);
-        // Keep the connection and its reader/writer inside the heap-allocated `rdz` for
-        // the app's lifetime. `rdzClient.init` borrows `&rdz.reader.interface` /
-        // `&rdz.writer.interface`; stack-local copies would be freed before first use
-        // and the client would write through a dangling vtable (general-protection fault).
+        // Keep the connection and its reader/writer inside the heap-allocated `rdz`
+        // for the app's lifetime. `rdzClient.init` borrows `&rdz.reader.interface`
+        // and `&rdz.writer.interface`. Stack-local copies would be freed before
+        // first use, and the client would write through a dangling vtable.
         c.rdz.?.conn = connection;
         c.rdz.?.reader = connection.reader(utils.io, &c.rdz.?.rbuf);
         c.rdz.?.writer = connection.writer(utils.io, &c.rdz.?.wbuf);
@@ -110,7 +109,7 @@ pub fn loadRedis(c: *Container) !void {
             return error.RedisConnectFailed;
         };
 
-        // Verify the connection with a PING round-trip before declaring success.
+        // Verify the connection with a PING round-trip before returning success.
         const ping = c.redis.?.sendAlloc([]u8, c.allocator, .{"ping"}) catch |err| {
             buffer = try std.fmt.bufPrint(buffer, "redis ping failed: {any}", .{err});
             c.log.err(buffer);
@@ -126,9 +125,9 @@ pub fn loadRedis(c: *Container) !void {
             return error.RedisConnectFailed;
         };
         c.allocator.free(ping);
-        // Mirror the connected client into `rdz` so every Redis consumer
-        // (KV, rate limiter, health probe) locks the same `rdz.mu` around the
-        // one shared socket
+        // Mirror the connected client into `rdz`, so every Redis consumer (KV,
+        // rate limiter, health probe) locks the same `rdz.mu` around the one
+        // shared socket.
         c.rdz.?.client = c.redis.?;
         // Capture reconnect parameters so a dead socket can be rebuilt in place.
         c.rdz.?.addr = addr;
@@ -139,11 +138,11 @@ pub fn loadRedis(c: *Container) !void {
     buffer = try std.fmt.bufPrint(buffer, "connected to redis at '{s}:{d}' on database {d}", .{ hostname, portInt, dbInt });
     c.log.info(buffer);
 
-    // Auto-register a Redis dependency health probe so /.well-known/health
-    // reflects cache availability without a manual check.
+    // Register a Redis health probe so /.well-known/health reflects cache
+    // availability without a manual check.
     try c.addHealthCheckEntry("redis", redisHealthCheck);
 
-    // expose Redis through the unified KV store interface (default store)
+    // Expose Redis through the unified KV store interface as the default store.
     const redisStore = try root.kvstore.build(c, .redis, .{});
     try c.kvStores.put("cache", redisStore);
     if (c.defaultKV == null) {
@@ -152,19 +151,19 @@ pub fn loadRedis(c: *Container) !void {
 }
 
 pub fn redisHealthCheck(c: *Container) anyerror!void {
-    // Pointer into the optional's payload: sendAlloc mutates the client.
+    // Pointer into the optional payload: sendAlloc mutates the client.
     if (c.redis == null) {
         return error.RedisUnavailable;
     }
     const r = &c.redis.?;
 
     // The lock must cover the whole command. A defer inside this if-block would
-    // release it before sendAlloc, letting PING interleave with KV/rate-limiter
+    // release it before sendAlloc, so PING could interleave with KV or rate-limiter
     // frames on the shared socket and corrupt the RESP stream.
     if (c.rdz) |rz| {
         rz.mu.lockUncancelable(utils.io);
         const pong = r.sendAlloc([]u8, c.allocator, .{"ping"}) catch {
-            // Unlock before reconnect: reconnect() takes the same mutex itself.
+            // Unlock before reconnect, because reconnect() takes the same mutex.
             rz.mu.unlock(utils.io);
             rz.reconnect() catch return error.RedisUnavailable;
             return;

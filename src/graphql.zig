@@ -18,7 +18,7 @@ pub const ErrorObject = struct {
 };
 
 // Cap on GraphQL query nesting depth. A deeper query is rejected with a field
-// error rather than recursing without bound (stack exhaustion / DoS,).
+// error instead of recursing without bound (stack exhaustion or DoS).
 const max_query_depth: usize = 16;
 
 const GraphQLRequest = struct {
@@ -34,8 +34,8 @@ fn ExecCtx(comptime Ctx: type) type {
         variables: ?std.json.Value,
         alloc: std.mem.Allocator,
         errors: std.array_list.Managed(ErrorObject),
-        // Current recursion depth of `resolve`; shared across the recursive
-        // descent so a single query's nesting is bounded by `max_query_depth`.
+        // Current recursion depth of `resolve`. Shared across the recursive
+        // descent so one query's nesting is bounded by `max_query_depth`.
         depth: usize = 0,
     };
 }
@@ -112,7 +112,7 @@ pub fn handle(
         .errors = std.array_list.Managed(ErrorObject).init(arena.allocator()),
     };
 
-    // Choose the root type at comptime (Mutation may be null); the actual root
+    // Choose the root type at comptime (`Mutation` may be null); the root
     // pointer is selected at runtime. `Mutation orelse Query` avoids the
     // type-level `.?` that would fail to compile under a runtime `if`.
     const data = (if (is_mutation)
@@ -125,10 +125,10 @@ pub fn handle(
         }, op.selection_set.?, &ec)
     else
         dispatch(Query, query_root, op.selection_set.?, &ec)) catch {
-        // A dispatch error (e.g. OOM or an unexpected resolver panic) must still
-        // produce a spec-shaped `errors` payload rather than an empty `{data:{}}`
-        // so clients can tell the response failed. The message is
-        // generic — internal detail is never leaked.
+        // A dispatch error (such as OOM) must still produce a spec-shaped
+        // `errors` payload rather than an empty `{data:{}}`, so clients can tell
+        // the response failed. The message stays generic and never leaks
+        // internal detail.
         try ctx.container.metricz.graphqlOperation(.{ .operation = op_name, .kind = op_kind, .status = "error" }, utils.elapsedSeconds(start));
         ctx.response.setStatus(.internal_server_error);
         ctx.response.header("content-type", "application/json");
@@ -637,8 +637,6 @@ const TestQuery = struct {
     pi: f64 = 3.14159,
     user: *const fn (*TestCtx, TestArgs) anyerror!TestUser = testUserResolver,
 };
-
-// ===================== Tests =====================
 
 test "graphql: resolve query with constant, resolver and arguments" {
     const testing = std.testing;

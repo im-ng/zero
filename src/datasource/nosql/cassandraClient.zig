@@ -7,11 +7,11 @@ const Io = std.Io;
 const net = Io.net;
 const crypto = std.crypto;
 
-/// Minimal Apache Cassandra native protocol v4 client (binary CQL), implemented
-/// on `std.Io.net` so it is portable across Linux and macOS (no `std.os.linux`
-/// syscalls). Covers the subset needed by the `NoSQL` interface: STARTUP/AUTH
-/// handshake + QUERY (no bound values, consistency ONE) + Rows result parsing.
-/// Compression is not negotiated.
+/// Apache Cassandra native protocol v4 client (binary CQL), built on
+/// `std.Io.net` so it is portable across Linux and macOS (no `std.os.linux`
+/// syscalls). Covers the subset the `NoSQL` interface needs: STARTUP/AUTH
+/// handshake, QUERY (no bound values, consistency ONE), and Rows result
+/// parsing. Compression is not negotiated.
 pub const Consistency = enum(u16) {
     any = 0x0000,
     one = 0x0001,
@@ -37,7 +37,7 @@ const Opcode = struct {
     const auth_success: u8 = 0x10;
 };
 
-/// A single decoded result column value. `data` is owned (freed by `QueryResult.deinit`).
+/// A decoded result column value. `data` is owned; `QueryResult.deinit` frees it.
 pub const Cell = struct {
     type_id: i32,
     data: ?[]u8,
@@ -106,10 +106,9 @@ pub const Connection = struct {
     buf: []u8,
     read_buf: []u8,
     write_buf: []u8,
-    /// When TLS is enabled, the CQL frames are written/read through this
-    /// OpenSSL-backed `tlso.TlsStream` instead of the raw stream. `reader`/
-    /// `writer` always point at the active layer (raw stream before the
-    /// handshake, TLS after).
+    /// When TLS is enabled, CQL frames go through this OpenSSL-backed
+    /// `tlso.TlsStream` instead of the raw stream. `reader` and `writer` always
+    /// point at the active layer (raw stream before the handshake, TLS after).
     tls: ?tlso.TlsStream = null,
     tls_cert_file: ?[]const u8 = null,
     tls_key_file: ?[]const u8 = null,
@@ -120,15 +119,15 @@ pub const Connection = struct {
     contact_points: []const u8,
     user: []const u8,
     pass: []const u8,
-    /// When set, a `USE` statement is issued right after the auth handshake so
-    /// every later statement runs in this keyspace without re-qualifying it.
+    /// When set, a `USE` statement runs right after the auth handshake so every
+    /// later statement runs in this keyspace without re-qualifying it.
     keyspace: ?[]const u8 = null,
     tls_enabled: bool,
     tls_verify: bool,
     tls_ca_path: ?[]const u8,
-    /// Hostname used for certificate verification. When null the contact-point
-    /// host is used; set it to a `dNSName` from the server cert (e.g. `localhost`)
-    /// when connecting via an IP literal, since Zig only matches `dNSName` SANs.
+    /// Hostname used for certificate verification. When null, the contact-point
+    /// host is used. Set a `dNSName` from the server cert (e.g. `localhost`) when
+    /// connecting via an IP literal, since Zig only matches `dNSName` SANs.
     tls_server_name: ?[]const u8 = null,
     connected: bool = false,
     mutex: std.Io.Mutex = .init,
@@ -138,7 +137,7 @@ pub const Connection = struct {
     const tls_buffer_size = 1 << 16;
 
     // Async-aware: `lock` suspends the Io task while contended instead of
-    // spinning the CPU across the network round-trip the lock guards.
+    // spinning the CPU across the network round trip the lock guards.
     fn lock(self: *Connection) void {
         self.mutex.lockUncancelable(utils.io);
     }
@@ -228,7 +227,7 @@ pub const Connection = struct {
     fn ensureConnected(self: *Connection) !void {
         if (self.connected) return;
         // Cassandra's native-protocol port can stay closed for a while even
-        // after its healthcheck passes, so retry briefly before giving up.
+        // after its health check passes, so retry briefly before giving up.
         var attempt: u32 = 0;
         while (attempt < constants.DEFAULT_CASSANDRA_CONNECT_RETRIES) : (attempt += 1) {
             if (self.tryConnect()) return;
@@ -312,8 +311,8 @@ pub const Connection = struct {
         }
 
         // Pin the session to the configured keyspace so callers need not
-        // qualify every table reference. This runs inside the connect lock,
-        // so it writes/reads frames directly rather than via `query`.
+        // qualify every table reference. This runs inside the connect lock, so
+        // it writes and reads frames directly instead of through `query`.
         if (self.keyspace) |ks| {
             const use_cql = try std.fmt.allocPrint(self.allocator, "USE {s}", .{ks});
             defer self.allocator.free(use_cql);
@@ -381,8 +380,8 @@ pub const Connection = struct {
         return .{ .opcode = opcode, .body = body };
     }
 
-    /// Negotiate TLS over the already-connected stream and repoint `reader`/
-    /// `writer` at the OpenSSL-backed TLS stream. Mirrors `mongodbClient.zig`.
+    /// Negotiate TLS over the connected stream and repoint `reader` and `writer`
+    /// at the OpenSSL-backed TLS stream. Mirrors `mongodbClient.zig`.
     fn setupTls(self: *Connection, host: []const u8) !void {
         self.tls = try tlso.TlsStream.handshake(
             self.stream,
@@ -633,8 +632,6 @@ fn writeValue(list: *std.array_list.Managed(u8), alloc: std.mem.Allocator, cell:
         else => try writeJsonString(list, b),
     }
 }
-
-// ===================== Tests =====================
 
 test "cassandra live round-trip (set CASSANDRA_TEST=1 to run)" {
     if (std.testing.environ.getPosix("CASSANDRA_TEST")) |_| {} else return;

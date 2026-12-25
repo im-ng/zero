@@ -4,10 +4,10 @@ const root = @import("../zero.zig");
 const utils = root.utils;
 const Context = root.Context;
 
-/// Retrieves the current host statistics.
-/// Cross-platform: delegates to `zf.gather` so this works on macOS as well as
-/// Linux, instead of reading /etc/os-release and /etc/hostname directly.
-/// Returns a `Host` struct with the current host info.
+/// Return the current host statistics.
+/// Cross-platform: delegates to `zf.gather`, so it works on macOS as well as
+/// Linux instead of reading /etc/os-release and /etc/hostname directly.
+/// Returns a `Host` with the current host info.
 pub fn usage(ctx: *Context) !Host {
     var sys = root.sysinfo.gather.gather(ctx.allocator, utils.io);
     defer sys.deinit();
@@ -21,16 +21,15 @@ pub fn usage(ctx: *Context) !Host {
     return host;
 }
 
-/// Dupes `value` into `allocator`, or returns an empty slice when `value` is null.
+/// Dupe `value` into `allocator`, or return an empty slice when `value` is null.
 fn dupeOrEmpty(allocator: std.mem.Allocator, value: ?[]const u8) []const u8 {
     if (value) |v| return allocator.dupe(u8, v) catch "";
     return "";
 }
 
-/// Sets the value of a field in the `MemUsage` struct.
-/// - `value`: A pointer to the field to be set.
-/// - `line`: The line of text containing the field value.
-/// - `section`: The section of the line that contains the field name.
+/// Set `value` from `line` when `line` starts with `section`.
+/// `value` points to the field to set. `line` contains the field value.
+/// `section` is the field-name prefix in `line`.
 fn setValue(
     allocator: std.mem.Allocator,
     comptime T: type,
@@ -61,7 +60,7 @@ fn setValue(
     }
 }
 
-/// Represents the current host status info.
+/// Current host status info.
 pub const Host = struct {
     pretty: []const u8 = "",
     name: []const u8 = "",
@@ -71,8 +70,6 @@ pub const Host = struct {
     codename: []const u8 = "",
     hostname: []const u8 = "",
 };
-
-// ===================== Tests =====================
 
 test "setValue parses NAME field with quotes" {
     const allocator = std.testing.allocator;

@@ -1,35 +1,32 @@
 pub const std = @import("std");
 pub const constants = @import("constants.zig");
 
-// Comptime feature flags, emitted by `build.zig` (-Dkafka / -Dduckdb). Lets a
-// build drop a subsystem (and its native library) entirely.
+// Comptime feature flags emitted by `build.zig` (-Dkafka / -Dduckdb). A build
+// can drop a subsystem (and its native library) entirely.
 pub const build_options = @import("build_options");
 
 // zero dependencies
 pub const zul = @import("zul");
 pub const pgz = @import("pg");
 pub const httpz = @import("httpz");
-// pub const metriks = @import("metricz");
 pub const rediz = @import("rediz");
-pub const dotenv = @import("dotenv");
 pub const zdt = @import("zdt");
-pub const regexp = @import("regexp");
 pub const mqttz = @import("mqttz");
 pub const jwt = @import("jwt");
 pub const natslib = @import("nats");
 
-// GraphQL parser (graphql-zig) + zero's executor engine (src/graphql.zig).
+// GraphQL parser (graphql-zig) and zero's executor engine (src/graphql.zig).
 pub const graphql = @import("graphql");
 pub const gql = @import("graphql.zig");
 
 // C declarations are generated at build time (translate-c Translator) and
-// exposed directly at the module root, C names unwrapped.
+// exposed at the module root with C names unwrapped.
 pub const rdkafka = if (build_options.kafka) @import("cimport") else struct {};
-pub const sqlitez = @import("sqlite");
+pub const sqlitez = if (build_options.sqlite) @import("sqlite") else struct {};
 
 pub const protobuf = @import("protobuf");
 
-// Cross-platform system-info (zf). Powers the zsutil cpu/host/memory wrappers
+// Cross-platform system info (zf). Powers the zsutil cpu/host/memory wrappers
 // so examples like zero-stream run on macOS without reading /proc.
 pub const sysinfo = @import("zf");
 
@@ -71,7 +68,7 @@ pub const rbac = @import("mw/rbac.zig");
 pub const rdz = @import("datasource/rdz.zig");
 pub const SQL = @import("datasource/sql/SQL.zig");
 
-pub const SQLite = @import("datasource/sql/sqlite.zig");
+pub const SQLite = if (build_options.sqlite) @import("datasource/sql/sqlite.zig") else struct {};
 
 pub const DuckDB = if (build_options.duckdb) @import("datasource/sql/duckdb.zig").DuckDB else struct {};
 pub const DuckGres = @import("datasource/sql/duckgres.zig").DuckGres;
@@ -112,10 +109,8 @@ pub const client = @import("service/client.zig");
 pub const circuit_breaker = @import("service/circuitBreaker.zig");
 pub const Error = @import("http/errors.zig");
 
-pub const scheduler = @import("cronz/scheduler.zig");
-pub const cronz = @import("cronz/cronz.zig");
-pub const cronJob = @import("cronz/job.zig");
-pub const tick = @import("cronz/tick.zig");
+pub const cronz = @import("cronAdapter.zig");
+pub const tick = @import("cronz").DateTime;
 
 pub const mqConfig = @import("pubsub/mqtt/config.zig");
 pub const mqSubscriber = @import("pubsub/mqtt/subscriber.zig");
@@ -148,7 +143,7 @@ pub const WSMiddleware = @import("mw/ws.zig");
 pub const WSClient = httpz.websocket.Conn;
 
 /// System OpenSSL-backed TLS layer (see `src/tls/openssl.zig`). Used by the
-/// MongoDB/Cassandra datasources, which wrap the `std.Io` reader/writer
+/// MongoDB and Cassandra datasources, which wrap the `std.Io` reader/writer
 /// interfaces it produces over the system OpenSSL library.
 pub const tlso = @import("tls/openssl.zig");
 
@@ -177,5 +172,5 @@ pub const std_options: std.Options = .{
 
 pub fn main(init: std.process.Init) !void {
     utils.setIo(init.io);
-    return @import("cli.zig").run(init.minimal.args);
+    return @import("cli.zig").run(init.minimal.args, utils.io);
 }

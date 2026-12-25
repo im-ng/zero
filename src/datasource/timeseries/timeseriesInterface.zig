@@ -3,17 +3,16 @@ const root = @import("../../zero.zig");
 const service = root.circuit_breaker;
 const utils = root.utils;
 
-/// Time-series backends. Resolved at runtime from config so the same type-erased
-/// `Timeseries` handle works for any configured backend without the caller knowing
-/// which one is active. Add new backends (Prometheus, VictoriaMetrics, …) here and
-/// a case in the `switch` as they are implemented.
+/// Time-series backends. Resolved at runtime from config, so one type-erased
+/// `Timeseries` handle works for any configured backend. Add new backends
+/// (Prometheus, VictoriaMetrics, ...) here and add a case to the `switch`.
 pub const Backend = enum {
     influxdb,
-    /// OpenTSDB time-series backend over HTTP+JSON (`/_api/put`, `/_api/query`).
+    /// OpenTSDB time-series backend over HTTP and JSON (`/_api/put`, `/_api/query`).
     /// Backed by `src/datasource/timeseries/opentsdb.zig`.
     opentsdb,
-    /// Test-only backend backed by `MockBackend`. Lets the `Timeseries` dispatch
-    /// be exercised without a running InfluxDB.
+    /// Test-only backend backed by `MockBackend`. It lets tests exercise
+    /// `Timeseries` dispatch without a running InfluxDB.
     mock,
 };
 
@@ -167,10 +166,10 @@ pub const Timeseries = struct {
         return r;
     }
 
-    /// Right after catching an `InfluxDB*Failed` error, report the last
-    /// failure class to the health probe. `lastError()` returns a *copy* of
-    /// the status/`ErrorKind` (no shared heap buffer), so it is thread-safe to
-    /// call from the probe while requests run concurrently.
+    /// Right after catching an `InfluxDB*Failed` error, report the last failure
+    /// class to the health probe. `lastError()` returns a copy of the status and
+    /// `ErrorKind` (no shared heap buffer), so the probe can call it safely while
+    /// requests run concurrently.
     pub fn lastError(self: *Timeseries) ?root.Error.DataSourceError {
         return switch (self.backend) {
             .influxdb => @as(*root.InfluxDB, @ptrCast(@alignCast(self.ptr))).lastError(),
@@ -179,9 +178,9 @@ pub const Timeseries = struct {
         };
     }
 
-    /// Free the backend impl (and its client/pooled connections) and the
-    /// type-erased handle. Must be called during teardown after any request
-    /// threads have stopped touching `ctx.Timeseries`.
+    /// Free the backend impl (and its client or pooled connections) and the
+    /// type-erased handle. Must run during teardown after all request threads
+    /// have stopped touching `ctx.Timeseries`.
     pub fn deinit(self: *Timeseries, allocator: std.mem.Allocator) void {
         switch (self.backend) {
             .influxdb => @as(*root.InfluxDB, @ptrCast(@alignCast(self.ptr))).deinit(allocator),
@@ -207,20 +206,3 @@ pub const MockBackend = struct {
         return "";
     }
 };
-
-// ===================== Tests =====================
-
-// test "Timeseries dispatches through the type-erased handle" {
-//     var mock: MockBackend =.{};
-//     var ts = Timeseries.init(&mock,.mock, null, null);
-//     var ctx_storage: root.Context = undefined;
-//     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-//     defer arena.deinit();
-//     ctx_storage.allocator = arena.allocator();
-
-//     try ts.write(&ctx_storage, "cpu,host=server1 usage=42.1");
-//     try std.testing.expectEqual(@as(u32, 1), mock.writes);
-
-//     _ = try ts.query(&ctx_storage, "SELECT * FROM cpu");
-//     try std.testing.expectEqual(@as(u32, 1), mock.queries);
-// }

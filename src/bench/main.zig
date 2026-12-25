@@ -13,16 +13,17 @@ const utils = zero.utils;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 
-// Route logs through zero's custom logger. The Zig 0.16 default terminal logger
-// panics with EINVAL (positioned write on a non-seekable fd) on
-// fileWriteStreaming; the custom logger uses a plain streaming write to stdout.
+// Route logs through zero's custom logger. The Zig 0.16 default terminal
+// logger panics with EINVAL (positioned write on a non-seekable fd) in
+// fileWriteStreaming. The custom logger writes directly to stdout.
 pub const std_options: std.Options = .{ .logFn = zero.logger.custom };
 
 fn nowNs() u64 {
     return @as(u64, @intCast(utils.nowMonotonic().nanoseconds));
 }
 
-/// Resident set size in bytes (Linux /proc/self/status VmRSS). Returns 0 elsewhere.
+/// Resident set size in bytes (Linux `/proc/self/status` VmRSS). Returns 0 on
+/// other platforms.
 fn readRss() u64 {
     const f = std.Io.Dir.openFileAbsolute(utils.io, "/proc/self/status", .{}) catch return 0;
     defer f.close(utils.io);
@@ -116,7 +117,7 @@ const Worker = struct {
     io: Io,
 };
 
-/// A single benchmark request: method, URL, optional body + content type.
+/// A single benchmark request: method, URL, and optional body and content type.
 const Req = struct {
     method: std.http.Method = .GET,
     url: []const u8,
@@ -177,7 +178,7 @@ fn fire(client: *zul.http.Client, req: Req) bool {
         std.debug.print("body: {s}\n", .{body.string()});
         body.deinit();
     }
-    // Optional response content-type assertion (e.g. JSON vs HTML health check).
+    // Optional response content-type assertion (for example JSON vs HTML health).
     if (req.expect_ct) |want| {
         const got_ct = res.header("content-type") orelse "";
         const got_lower = std.ascii.allocLowerString(std.heap.page_allocator, got_ct) catch "";
@@ -244,11 +245,9 @@ fn waitReady(io: Io, url: []const u8) void {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Feature routes (exercise proto / graphql / filestore allocation paths)
-// ---------------------------------------------------------------------------
+// Feature routes: exercise proto, GraphQL and filestore allocation paths.
 
-/// Minimal protobuf message (no generated code) used by the bench proto route.
+/// Minimal protobuf message for the bench proto route (no generated code).
 const TestMsg = struct {
     value: []const u8 = &.{},
 
@@ -296,7 +295,7 @@ fn keysHandler(ctx: *Context) !void {
 }
 
 fn dbHandler(ctx: *Context) !void {
-    // Static stand-in for the SQL-backed /db route (DB-free benchmark target).
+    // Static stand-in for the SQL-backed /db route (a DB-free bench target).
     try ctx.response.json(.{ .id = 1, .name = "zero" }, .{});
 }
 
@@ -313,7 +312,7 @@ fn protoPostHandler(ctx: *Context) !void {
     try ctx.protobuf(msg);
 }
 
-// Pure GraphQL query (no DB) so the parse/execute/serialize path is exercised.
+// Pure GraphQL query (no DB) to exercise parse, execute and serialize.
 const Query = struct {
     hello: *const fn (*Context, void) anyerror![]const u8,
 };
@@ -329,7 +328,7 @@ fn filestoreGetHandler(ctx: *Context) !void {
         const qs = ctx.request.?.query() catch break :blk "bench-seed";
         break :blk qs.get("key") orelse "bench-seed";
     };
-    const got = (try ctx.GetFileFromStore("bench", key)) orelse "";
+    const got = (try ctx.getFileFromStore("bench", key)) orelse "";
     ctx.response.header("content-type", "application/octet-stream");
     ctx.response.setStatus(.ok);
     try ctx.response.writer().writeAll(got);
@@ -340,26 +339,25 @@ fn filestorePostHandler(ctx: *Context) !void {
     const seq = bench_fs_seq.fetchAdd(1, .monotonic);
     const key = try std.fmt.allocPrint(ctx.allocator, "leak-key-{d}", .{seq});
     defer ctx.allocator.free(key);
-    try ctx.SaveFileToStore("bench", key, payload);
-    const got = (try ctx.GetFileFromStore("bench", key)) orelse {
+    try ctx.saveFileToStore("bench", key, payload);
+    const got = (try ctx.getFileFromStore("bench", key)) orelse {
         ctx.response.setStatus(.internal_server_error);
         return;
     };
     ctx.response.header("content-type", "application/octet-stream");
     ctx.response.setStatus(.ok);
     try ctx.response.writer().writeAll(got);
-    try ctx.DeleteFileFromStore("bench", key);
+    try ctx.deleteFileFromStore("bench", key);
 }
 
-// ---------------------------------------------------------------------------
-// Round-1 datasource routes (exercise the new DuckDB / InfluxDB / Solr / Cassandra
-// allocation + dispatch paths). Each returns 501 when its backend is not wired.
-// ---------------------------------------------------------------------------
+// Round-1 datasource routes: exercise the new DuckDB, InfluxDB, Solr and
+// Cassandra allocation and dispatch paths. Each returns 501 when its backend is
+// not wired.
 
 fn duckdbWriteHandler(ctx: *Context) !void {
     _ = try ctx.SQL.exec(ctx, "CREATE TABLE IF NOT EXISTS duck_users (id INTEGER, name VARCHAR)", .{});
-    // Keep the in-memory table bounded across the benchmark run so the leak
-    // heuristic doesn't flag the accumulating inserted rows as a leak.
+    // Keep the in-memory table bounded across the run so the leak heuristic does
+    // not flag accumulating inserted rows.
     _ = try ctx.SQL.exec(ctx, "DELETE FROM duck_users", .{});
     _ = try ctx.SQL.exec(ctx, "INSERT INTO duck_users VALUES (1, 'alice')", .{});
     try ctx.response.json(.{ .status = "written" }, .{});
@@ -444,7 +442,7 @@ fn nosqlGetHandler(ctx: *Context) !void {
     }
 }
 
-// --- ClickHouse (columnar OLAP SQL over HTTP) ---
+// ClickHouse: columnar OLAP SQL over HTTP.
 
 fn clickhouseWriteHandler(ctx: *Context) !void {
     if (ctx.container.ClickHouse) |_| {
@@ -473,7 +471,7 @@ fn clickhouseQueryHandler(ctx: *Context) !void {
     }
 }
 
-// --- Couchbase (document over N1QL/HTTP) ---
+// Couchbase: document backend over N1QL/HTTP.
 
 fn couchbasePutHandler(ctx: *Context) !void {
     if (ctx.NoSQL) |n| {
@@ -500,9 +498,7 @@ fn couchbaseGetHandler(ctx: *Context) !void {
     }
 }
 
-// ---------------------------------------------------------------------------
-// JSON report (machine-readable, consumed by CI for regression diffing)
-// ---------------------------------------------------------------------------
+// JSON report: machine-readable output for CI regression diffing.
 
 const ScenarioReport = struct {
     name: []const u8,
@@ -529,13 +525,11 @@ fn writeReport(allocator: Allocator, scenarios: []const ScenarioReport) void {
     };
 }
 
-// ---------------------------------------------------------------------------
-// Scenario runner
-// ---------------------------------------------------------------------------
+// Scenario runner.
 
-/// Runs one scenario across the concurrency ramp, prints its RSS/dRss table,
-/// and returns a machine-readable report row. `peak_rss` tracks the overall
-/// high-water mark for the run.
+/// Runs one scenario across the concurrency ramp, prints its RSS and dRSS table,
+/// and returns a report row. `peak_rss` tracks the overall high-water mark for
+/// the run.
 fn runScenario(
     allocator: Allocator,
     io: Io,
@@ -548,8 +542,8 @@ fn runScenario(
     var errors = std.atomic.Value(usize).init(0);
     const rss0 = readRss();
     var scenario_peak: u64 = rss0;
-    // Settled RSS after the first (warmed-up) level; the leak heuristic measures
-    // growth *past* this, not past the pre-first-request `rss0`.
+    // Settled RSS after the first warmed-up level. The leak heuristic measures
+    // growth past this point, not past the pre-first-request `rss0`.
     var first_level_rss: ?u64 = null;
 
     std.debug.print("\n=== {s} ===\n", .{name});
@@ -616,18 +610,18 @@ fn runScenario(
 
     const peak_mib = @as(f64, @floatFromInt(scenario_peak)) / (1024 * 1024);
     const drss_kib = @as(f64, @floatFromInt(scenario_peak -% rss0)) / 1024;
-    // Leak heuristic: RSS must keep *climbing* past the first (warmed-up) level,
-    // not merely exceed the pre-first-request baseline. The first scenario absorbs
-    // one-time lazy initialization (HTTP worker pool, DB connection pools, …) as a
-    // single spike at level 1; that plateaus and is not a leak. A genuine leak
-    // grows monotonically across levels, so the delta between the scenario peak
-    // and the settled level-1 RSS stays above the threshold.
+    // Leak heuristic: RSS must keep climbing past the first warmed-up level, not
+    // merely exceed the pre-first-request baseline. The first scenario absorbs
+    // one-time lazy initialization (HTTP worker pool, DB connection pools, ...)
+    // as a spike at level 1; it plateaus and is not a leak. A real leak grows
+    // with each level, so its peak minus the settled level-1 RSS stays above
+    // the threshold.
     const leak_base = first_level_rss orelse rss0;
     var leak = (scenario_peak - leak_base) > 8 * 1024 * 1024;
     // DuckDB's native buffer pool grows with concurrency and is not a framework
-    // leak; the project already excludes the duckdb *write* path from the suite
-    // for the same reason. Exempt the duckdb scenarios from the leak gate so the
-    // CI regression job doesn't trip on expected native-DB memory behavior.
+    // leak. The suite already excludes the duckdb write path for that reason.
+    // Exempt duckdb scenarios from the leak gate so the CI regression job does
+    // not trip on expected native-DB memory.
     if (leak and std.mem.startsWith(u8, name, "duckdb")) leak = false;
     if (leak) {
         const climb_kib = @as(f64, @floatFromInt(scenario_peak -% leak_base)) / 1024;
@@ -647,11 +641,11 @@ fn encodeTestMsg(allocator: Allocator) ![]const u8 {
     return w.written();
 }
 
-/// Best-effort: raise RLIMIT_NOFILE so the in-process load generator (hundreds
-/// of concurrent client sockets) plus the embedded server don't exhaust file
-/// descriptors at high concurrency levels. The filestore scenario opens extra
-/// fds per request (save/get/delete) and was the first to fail under the
-/// default ~1024 soft limit; raising it removes that harness-only artifact.
+/// Best-effort raise of RLIMIT_NOFILE. The in-process load generator (hundreds
+/// of concurrent client sockets) plus the embedded server must not exhaust file
+/// descriptors at high concurrency. The filestore scenario opens extra fds per
+/// request (save/get/delete) and was the first to fail at the default ~1024 soft
+/// limit. Raising it removes that harness-only artifact.
 fn bumpNoFileLimit() void {
     const want: std.posix.rlim_t = 1_000_000;
     const cur = std.posix.getrlimit(.NOFILE) catch return;
@@ -660,15 +654,16 @@ fn bumpNoFileLimit() void {
     std.posix.setrlimit(.NOFILE, lim) catch {};
 }
 
-/// True when `key` is present in the process environment with a non-empty value.
+/// Returns true when `key` exists in the process environment with a non-empty
+/// value.
 fn envConfigured(init: std.process.Init, key: []const u8) bool {
     const v = init.environ_map.get(key) orelse return false;
     return v.len > 0;
 }
 
-/// Convenience wrapper: run one extra scenario and append its report. Used for the
-/// backend-gated datasource scenarios (InfluxDB / Solr / Cassandra) so they only run
-/// when the corresponding env var is configured.
+/// Runs one extra scenario and appends its report. It serves the backend-gated
+/// datasource scenarios (InfluxDB, Solr, Cassandra), which run only when the
+/// matching env var is configured.
 fn runExtraScenario(
     allocator: Allocator,
     io: Io,
@@ -702,7 +697,7 @@ pub fn main(init: std.process.Init) !void {
     var route_probe_routes: usize = 100;
 
     // Targeted-run options. `target_csv` selects scenario categories; `host`
-    // switches to external-server mode (no embedded app is booted).
+    // enables external-server mode (no embedded app boots).
     var target_csv: ?[]const u8 = null;
     var host: ?[]const u8 = null;
     var port_opt: ?[]const u8 = null;
@@ -758,8 +753,9 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 
-    // --vusers=N expands to a ramp 1, N/4, N/2, N (rounded, unique, min 1) so the
-    // RSS plateau / leak heuristic stays meaningful. --levels wins if both set.
+    // `--vusers=N` expands to a ramp 1, N/4, N/2, N (rounded, unique, min 1) so
+    // the RSS plateau and leak heuristic stay meaningful. `--levels` wins if both
+    // are set.
     if (vusers) |n| {
         if (level_count == 7 and levels[0] == 1 and levels[6] == 1000) {
             var ramp: [4]usize = undefined;
@@ -767,7 +763,7 @@ pub fn main(init: std.process.Init) !void {
             ramp[1] = @max(1, n / 4);
             ramp[2] = @max(1, n / 2);
             ramp[3] = @max(1, n);
-            // De-duplicate preserving order.
+            // De-duplicate values while preserving order.
             level_count = 0;
             for (ramp) |v| {
                 var seen = false;
@@ -787,17 +783,17 @@ pub fn main(init: std.process.Init) !void {
     var gpa: std.heap.DebugAllocator(.{}) = .init;
     const allocator: Allocator = if (debug_alloc) gpa.allocator() else std.heap.page_allocator;
 
-    // A benchmark harness measures raw server throughput, not the inbound rate
-    // limiter. The limiter is ON by default (100 req/window per client IP); with
-    // the bench driving all traffic from 127.0.0.1 it would reject ~all requests
-    // with 429. Disable it for the run unless the caller opts in via env.
+    // A benchmark measures raw server throughput, not the inbound rate limiter.
+    // The limiter is on by default (100 req/window per client IP); bench traffic
+    // from 127.0.0.1 would be rejected with 429. Disable it for the run unless
+    // the caller opts in with env.
     if (init.environ_map.get("RATE_LIMIT_ENABLE") == null) {
         try init.environ_map.put("RATE_LIMIT_ENABLE", "false");
     }
 
     // Allocation probe: drive ping -> pong through the real framework hot path
-    // with a counting allocator as req.arena and report the per-request budget
-    // plus a call-site breakdown. Boots its own App; no server/socket needed.
+    // with a counting allocator as `req.arena`. Report the per-request budget and
+    // call-site breakdown. It boots its own App; no server or socket is needed.
     if (alloc_probe_run) {
         const backing: alloc_probe.ProbeOpts.Backing = if (std.mem.eql(u8, alloc_probe_backing, "arena"))
             .arena
@@ -812,9 +808,9 @@ pub fn main(init: std.process.Init) !void {
         std.process.exit(0);
     }
 
-    // Route probe: build the real httpz router the framework uses, register a
-    // large set of literal static routes, and report the registration bytes plus
-    // the per-request routing (match) time. Boots its own App; no server needed.
+    // Route probe: build the real httpz router that the framework uses, register
+    // many literal static routes, and report registration bytes plus per-request
+    // routing (match) time. It boots its own App; no server is needed.
     if (route_probe_run) {
         const probe_opts: route_probe.ProbeOpts = .{ .routes = route_probe_routes, .iterations = 20000 };
         const rep = try route_probe.run(allocator, init.io, init.environ_map, probe_opts);
@@ -824,9 +820,9 @@ pub fn main(init: std.process.Init) !void {
     }
 
     // External-target mode: `--host` points the harness at an already-running
-    // zero server (e.g. one started with `./zig-out/bin/bench --server`, or a
-    // separate instance). We don't boot our own embedded app; we just wait for
-    // its health endpoint and drive the routes it exposes.
+    // zero server (for example `./zig-out/bin/bench --server` or another
+    // instance). No embedded app boots. The harness waits for the server's
+    // health endpoint and drives the routes it exposes.
     const external = host != null;
 
     var base_url: []const u8 = undefined;
@@ -843,14 +839,13 @@ pub fn main(init: std.process.Init) !void {
             app.log.logLevel = 99;
         }
 
-        // Register the zero-basic workload so the suite/k6 can exercise resource
-        // endpoints (index/html, text, json, keys, db, proto get+post, graphql get+post,
-        // filestore get+post, and the Round-1 datasource routes: duckdb write/query,
-        // ts write/query, solr index/query, nosql put/get) — see plan: benchmark target
-        // = bench server (option B).
+        // Register the zero-basic workload so the suite and k6 can exercise the
+        // resource endpoints (index/html, text, json, keys, db, proto GET/POST,
+        // graphql GET/POST, filestore GET/POST) and the Round-1 datasource routes
+        // (duckdb write/query, ts write/query, solr index/query, nosql put/get).
         try app.addFileStore("bench", .local, .{ .root = "./data/bench" });
 
-        // Seed a filestore file so GET /filestore?key=bench-seed returns data.
+        // Seed a filestore file so `GET /filestore?key=bench-seed` returns data.
         {
             const io = init.io;
             std.Io.Dir.cwd().createDirPath(io, "./data/bench") catch |err| {
@@ -872,7 +867,7 @@ pub fn main(init: std.process.Init) !void {
         try app.get("/filestore", filestoreGetHandler);
         try app.post("/filestore", filestorePostHandler);
 
-        // Round-1 datasource routes (501 when the backend isn't configured).
+        // Round-1 datasource routes (return 501 when their backend is not configured).
         if (build_options.duckdb) {
             try app.addDuckDB(":memory:");
             try app.get("/duckdb/write", duckdbWriteHandler);
@@ -885,7 +880,7 @@ pub fn main(init: std.process.Init) !void {
         try app.get("/nosql/put", nosqlPutHandler);
         try app.get("/nosql/get", nosqlGetHandler);
 
-        // Round-2 datasource routes (501 when the backend isn't configured).
+        // Round-2 datasource routes (return 501 when their backend is not configured).
         try app.get("/clickhouse/write", clickhouseWriteHandler);
         try app.get("/clickhouse/query", clickhouseQueryHandler);
         try app.get("/couchbase/put", couchbasePutHandler);
@@ -921,15 +916,15 @@ pub fn main(init: std.process.Init) !void {
     const duration_ns = @as(u64, @intFromFloat(duration_s * 1_000_000_000.0));
     var peak_rss: u64 = 0;
 
-    // Build the scenario list. Each scenario is tagged with a category so the
-    // harness can run a subset via --target=<csv> (or --suite / --target=all).
+    // Build the scenario list. Each scenario has a category so the harness can run
+    // a subset via `--target=<csv>` (or `--suite` / `--target=all`).
     var scenarios = std.array_list.Managed(ScenarioReport).init(allocator);
 
     const proto_body = try encodeTestMsg(allocator);
     const graphql_body = "{\"query\":\"{ hello }\"}";
 
-    // One entry per benchmarkable route. `category` selects it; `gated_env` (when
-    // set) skips the scenario unless that env var is configured, so the committed
+    // One entry per benchmarkable route. `category` selects it. `gated_env`, when
+    // set, skips the scenario unless that env var is configured, so the committed
     // CI baseline stays stable without external services.
     const Spec = struct {
         name: []const u8,
@@ -953,8 +948,8 @@ pub fn main(init: std.process.Init) !void {
         .{ .name = "json", .category = "http", .method = .GET, .path = "/json", .expect_ct = "application/json" },
         .{ .name = "keys", .category = "http", .method = .GET, .path = "/keys", .expect_ct = "application/json" },
         .{ .name = "db", .category = "http", .method = .GET, .path = "/db", .expect_ct = "application/json" },
-        // sql: in-memory DuckDB read path only (the write path trips the leak
-        // heuristic; exercised via --server/k6 instead).
+        // SQL: in-memory DuckDB read path only. The write path trips the leak
+        // heuristic; exercise it via `--server` and k6 instead.
         .{ .name = "duckdb-query", .category = "sql", .method = .GET, .path = "/duckdb/query", .expect_ct = "application/json" },
         .{ .name = "proto-get", .category = "proto", .method = .GET, .path = "/proto", .expect_ct = "application/x-protobuf" },
         .{ .name = "proto", .category = "proto", .method = .POST, .path = "/proto", .body = proto_body, .content_type = "application/x-protobuf" },
@@ -968,17 +963,17 @@ pub fn main(init: std.process.Init) !void {
         .{ .name = "solr-query", .category = "search", .method = .GET, .path = "/solr/query", .expect_ct = "application/json", .gated_env = "SOLR_URL" },
         .{ .name = "nosql-put", .category = "nosql", .method = .GET, .path = "/nosql/put", .expect_ct = "application/json", .gated_env = "CASSANDRA_CONTACT_POINTS" },
         .{ .name = "nosql-get", .category = "nosql", .method = .GET, .path = "/nosql/get", .expect_ct = "application/json", .gated_env = "CASSANDRA_CONTACT_POINTS" },
-        // ClickHouse (columnar OLAP SQL over HTTP).
+        // ClickHouse: columnar OLAP SQL over HTTP.
         .{ .name = "clickhouse-write", .category = "clickhouse", .method = .GET, .path = "/clickhouse/write", .expect_ct = "application/json", .gated_env = "CLICKHOUSE_URL" },
         .{ .name = "clickhouse-query", .category = "clickhouse", .method = .GET, .path = "/clickhouse/query", .expect_ct = "application/json", .gated_env = "CLICKHOUSE_URL" },
-        // Couchbase (document over N1QL/HTTP).
+        // Couchbase: document backend over N1QL/HTTP.
         .{ .name = "couchbase-put", .category = "couchbase", .method = .GET, .path = "/couchbase/put", .expect_ct = "application/json", .gated_env = "COUCHBASE_CONTACT_POINTS" },
         .{ .name = "couchbase-get", .category = "couchbase", .method = .GET, .path = "/couchbase/get", .expect_ct = "application/json", .gated_env = "COUCHBASE_CONTACT_POINTS" },
     };
 
-    // Resolve the requested categories. --suite or --target=all => every category.
-    // Otherwise the comma-separated --target list; an empty target means a single
-    // custom --path run (handled below).
+    // Resolve the requested categories. `--suite` or `--target=all` selects every
+    // category. Otherwise use the comma-separated `--target` list; an empty target
+    // means a single custom `--path` run (handled below).
     var selected_buf: [16][]const u8 = undefined;
     var selected_count: usize = 0;
     if (suite) {
@@ -1017,13 +1012,13 @@ pub fn main(init: std.process.Init) !void {
         const targets_label = if (target_csv) |c| c else "all (--suite)";
         std.debug.print("targets={s}  duration={}s/level  logging={s}\n\n", .{ targets_label, duration_s, if (quiet) "off" else "on" });
         for (raw_specs) |sp| {
-            // Skip scenarios whose category wasn't requested.
+            // Skip scenarios whose category was not requested.
             var want = false;
             for (selected_buf[0..selected_count]) |c| {
                 if (std.mem.eql(u8, c, sp.category)) want = true;
             }
             if (!want) continue;
-            // Skip backend-gated scenarios when their service isn't configured.
+            // Skip backend-gated scenarios when their service is not configured.
             if (sp.gated_env) |env| {
                 if (!envConfigured(init, env)) continue;
             }

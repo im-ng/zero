@@ -32,7 +32,7 @@ fn prepareCache(ctx: *Context) !void {
         kv.set(ctx, "msg", "zero redis message") catch |err| ctx.any(err);
     }
 
-    // intentional delay to mimic cache preparation
+    // Intentional delay to mimic cache preparation.
     try std.Io.sleep(utils.io, .{ .nanoseconds = std.time.ns_per_s }, .awake);
 
     ctx.info("cache prepared");

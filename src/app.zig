@@ -4,7 +4,6 @@ const build_options = @import("build_options");
 const EnvMap = std.process.Environ.Map;
 
 const App = @This();
-const Self = @This();
 const httpz = root.httpz;
 const Context = root.Context;
 const constants = root.constants;
@@ -19,9 +18,9 @@ const otel = root.otel;
 const outbox = root.outbox;
 const wsclient = @import("wsclient.zig");
 
-/// Signature for a CLI subcommand handler. The handler uses `ctx` to access
-/// datasources (`ctx.SQL`, `ctx.Cache`, …), parsed flags (`ctx.Param`), the
-/// logger (`ctx.Logger` / `ctx.info`), and prints output via `ctx.println`.
+/// CLI subcommand handler signature. The handler uses `ctx` to reach datasources
+/// (`ctx.SQL`, `ctx.KV`, ...), parsed flags (`ctx.cliParam`), the logger
+/// (`ctx.logger` / `ctx.info`), and stdout via `ctx.println`.
 pub const CliHandler = *const fn (*root.Context) anyerror!void;
 
 /// Optional metadata for a subcommand.
@@ -50,7 +49,7 @@ pub const swaggerUIJs = root.swaggerUIJs;
 
 envMap: *EnvMap = undefined,
 log: *root.logger = undefined,
-/// OpenTelemetry provider. Inert unless an OTLP exporter endpoint is configured
+/// OpenTelemetry provider. It is inert unless an OTLP exporter endpoint is set
 /// (`OTEL_EXPORTER_OTLP_ENDPOINT` or a per-signal endpoint). See src/otel.zig.
 otelProvider: otel.Provider = .{ .enabled = false },
 config: *root.config = undefined,
@@ -63,42 +62,42 @@ cronz: ?*root.cronz = null,
 startupHook: ?*const fn (*root.Context) anyerror!void = null,
 reload_thread: ?std.Thread = null,
 
-/// Registered CLI subcommands (populated by `SubCommand` for `newCmd` apps).
+/// Registered CLI subcommands (populated by `subCommand` for `newCmd` apps).
 subcommands: std.StringHashMap(CliSubCommand) = undefined,
 
-/// Runtime allocator (request/response + datasource clients). Distinct from the
-/// bootstrap arena below.
+/// Runtime allocator for requests, responses, and datasource clients. It is
+/// separate from the bootstrap arena below.
 allocator: std.mem.Allocator = undefined,
-/// A single pre-allocated fixed region holding framework-internal
-/// bootstrap allocations (container wiring, auth keys, startup log buffers,
-/// cron scheduler). Sized by `ZERO_FRAMEWORK_MEM_SIZE` (MiB). Never tied to a
-/// request lifecycle; fail-fast if exhausted at startup.
+/// One fixed region for framework bootstrap allocations (container wiring, auth
+/// keys, startup log buffers, cron scheduler). Its size is set by
+/// `ZERO_FRAMEWORK_MEM_SIZE` (MiB). It is not tied to any request lifecycle and
+/// fails fast at startup if exhausted.
 bootstrap_fba: std.heap.FixedBufferAllocator = undefined,
 bootstrap_allocator: std.mem.Allocator = undefined,
 bootstrap_backing: []u8 = undefined,
 
-/// Only the shutdown flag lives at module scope. A C signal handler cannot
-/// capture a context, so this atomic store is the sole operation it performs.
-/// All teardown runs on the main thread in `run()` after the flag is observed.
+/// The only module-scope state is the shutdown flag. A C signal handler cannot
+/// capture a context, so this atomic store is its only operation. The main thread
+/// runs all teardown in `run()` after it observes the flag.
 var shutdown_requested: std.atomic.Value(bool) = std.atomic.Value(bool).init(false);
 
-/// Shared setup for both HTTP (`new`) and CLI (`newCmd`) applications: config,
-/// logging, the bootstrap arena, container/datasources, migrations, and
-/// fail-fast config checks. Does NOT create the HTTP or metrics servers.
+/// Shared setup for HTTP (`new`) and CLI (`newCmd`) applications: config,
+/// logging, bootstrap arena, container and datasources, migrations, and
+/// fail-fast config checks. It does not create the HTTP or metrics servers.
 fn initBase(allocator: std.mem.Allocator, io: std.Io, em: *EnvMap) !*App {
     const app = try allocator.create(App);
     errdefer allocator.destroy(app);
 
-    // Seed the thin `utils.io` global from the injected reactor so stateless
-    // helpers (nowMonotonic, timestampz, …) that have no *container in scope
-    // can reach it. Subsystems that hold a *container use `container.io`.
+    // Seed the thin `utils.io` global from the injected reactor. Stateless helpers
+    // (nowMonotonic, timestampz, ...) have no *container in scope, so this lets
+    // them reach the reactor. Subsystems that hold a *container use `container.io`.
     utils.setIo(io);
 
     const log = try root.logger.create(allocator);
 
-    // log timestamps use the system local zone by default; ZERO_LOG_TIMEZONE can
-    // force a specific zone ("utc" | "local" | IANA name). Set this before config
-    // creation so even the first log line ("Loaded config from file") honors it.
+    // Log timestamps use the system local zone by default. ZERO_LOG_TIMEZONE can
+    // set "utc", "local", or an IANA name. Set it before config creation so even
+    // the first log line ("Loaded config from file") uses it.
     root.utils.setLogTimezone(em.get("ZERO_LOG_TIMEZONE") orelse "local");
 
     const config = try root.config.create(.{
@@ -111,14 +110,14 @@ fn initBase(allocator: std.mem.Allocator, io: std.Io, em: *EnvMap) !*App {
 
     try config.callOutConfigLoads();
 
-    // Vault secret injection (no-op when VAULT_ADDR is unset). Must run before
-    // container.create so datasources can read credentials from the environment.
+    // Vault secret injection is a no-op when VAULT_ADDR is unset. It must run
+    // before container.create so datasources can read credentials from the env.
     try root.vault.load(allocator, io, config, log);
 
-    // One fixed region, sized by ZERO_FRAMEWORK_MEM_SIZE (MiB, default 8), holding
-    // all framework-internal bootstrap allocations. It is never tied to a request
-    // lifecycle. If it is exhausted during bootstrap we fail fast with a clear
-    // error rather than grow unpredictably.
+    // One fixed region, sized by ZERO_FRAMEWORK_MEM_SIZE (MiB, default 8), holds
+    // all framework bootstrap allocations. It is not tied to any request lifecycle.
+    // If it runs out during bootstrap, fail fast with a clear error instead of
+    // growing in an unpredictable way.
     const framework_mem_mib: usize = blk: {
         const v = config.getAsInt("ZERO_FRAMEWORK_MEM_SIZE") catch 0;
         break :blk if (v == 0) constants.DEFAULT_FRAMEWORK_MEM_SIZE else @as(usize, v);
@@ -126,17 +125,17 @@ fn initBase(allocator: std.mem.Allocator, io: std.Io, em: *EnvMap) !*App {
     const backing = try allocator.alloc(u8, framework_mem_mib * 1024 * 1024);
     errdefer allocator.free(backing);
 
-    // The allocator state must live in the heap-resident App struct (field below),
-    // so its vtable/ptr survive after `new` returns. Computed before the struct
-    // literal assignment so `bootstrap_allocator` can reference it.
+    // The allocator state must live in the heap-resident App struct (field below)
+    // so its vtable and ptr survive after `new` returns. Compute it before the
+    // struct literal assignment so `bootstrap_allocator` can reference it.
     app.bootstrap_fba = std.heap.FixedBufferAllocator.init(backing);
     const bootstrap_alloc = app.bootstrap_fba.allocator();
 
-    // OpenTelemetry: enabled when an OTLP exporter endpoint is configured
-    // (OTEL_EXPORTER_OTLP_ENDPOINT, or the per-signal *_TRACES_ENDPOINT /
+    // OpenTelemetry is enabled when an OTLP exporter endpoint is configured
+    // (OTEL_EXPORTER_OTLP_ENDPOINT, or per-signal *_TRACES_ENDPOINT /
     // *_LOGS_ENDPOINT). With no endpoint the provider is inert (no SDK objects,
-    // no background threads) — see src/otel.zig. Honors the OTEL_* env/`.env`
-    // conventions the SDK itself reads.
+    // no background threads). See src/otel.zig. It honors the OTEL_* env/`.env`
+    // conventions that the SDK itself reads.
     const otel_enabled = blk: {
         if (config.getOrDefault("OTEL_EXPORTER_OTLP_ENDPOINT", "").len > 0) break :blk true;
         if (config.getOrDefault("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "").len > 0) break :blk true;
@@ -144,15 +143,15 @@ fn initBase(allocator: std.mem.Allocator, io: std.Io, em: *EnvMap) !*App {
         break :blk false;
     };
 
-    // NOTE: the OTel provider deliberately uses the general `allocator`, NOT the
+    // The OTel provider deliberately uses the general `allocator`, not the
     // bootstrap FixedBufferAllocator. The SDK does high-churn per-request
-    // allocation (span/log clones, batch queues) and the FBA never reclaims freed
-    // memory, so sharing it makes the SDK exhaust and panic (OutOfMemory ->
-    // `unreachable`) under load. The SDK's runtime memory is instead bounded by the
+    // allocation (span/log clones, batch queues), and the FBA never reclaims freed
+    // memory. Sharing it makes the SDK exhaust and panic (OutOfMemory ->
+    // `unreachable`) under load. The SDK runtime memory is instead bounded by the
     // per-span freeClonedSpan discipline in span_processor.zig (RSS plateaus).
     app.otelProvider = try otel.Provider.init(allocator, io, config, otel_enabled);
 
-    // reset log level
+    // Apply the configured log level.
     log.logLevel = app.getLogLevel(config.getOrDefault(
         "LOG_LEVEL",
         "info",
@@ -175,10 +174,10 @@ fn initBase(allocator: std.mem.Allocator, io: std.Io, em: *EnvMap) !*App {
 
     const migrations = try migration.create(container);
 
-    // Single struct-literal assignment: this applies the declared defaults (null)
-    // to every field not listed, so e.g. `startupHook` is properly null rather
-    // than retaining uninitialized memory. The bootstrap fields are included
-    // explicitly so they are not reset to `undefined`.
+    // The single struct-literal assignment applies the declared defaults (null)
+    // to fields that are not listed, so e.g. `startupHook` is null instead of
+    // uninitialized. The bootstrap fields are set explicitly so they are not
+    // reset to `undefined`.
     app.* = .{
         .log = log,
         .config = config,
@@ -192,7 +191,6 @@ fn initBase(allocator: std.mem.Allocator, io: std.Io, em: *EnvMap) !*App {
     };
     app.subcommands = std.StringHashMap(CliSubCommand).init(allocator);
 
-    // Fail-fast on missing required config keys (opt-in via REQUIRED_CONFIG_KEYS).
     try checkRequiredConfigKeys(allocator, config, log);
 
     try app.printPid();
@@ -203,7 +201,7 @@ fn initBase(allocator: std.mem.Allocator, io: std.Io, em: *EnvMap) !*App {
     return app;
 }
 
-/// Apply JSON/OTEL log formatting from env (early) and from config (.env file).
+/// Apply JSON/OTEL log formatting from env (early) and from config (.env).
 fn configureLogFormat(em: *EnvMap, config: *root.config) void {
     if (em.get("LOG_FORMAT")) |fmt| {
         if (std.mem.eql(u8, fmt, "json")) root.logger.setJsonFormat(true);
@@ -216,7 +214,7 @@ fn configureLogFormat(em: *EnvMap, config: *root.config) void {
     }
 }
 
-/// Fail-fast on missing required config keys (opt-in via REQUIRED_CONFIG_KEYS).
+/// Fail fast on missing required config keys. Opt-in via REQUIRED_CONFIG_KEYS.
 fn checkRequiredConfigKeys(allocator: std.mem.Allocator, config: *root.config, log: *root.logger) !void {
     const req_keys = config.getOrDefault("REQUIRED_CONFIG_KEYS", "");
     if (req_keys.len == 0) return;
@@ -233,47 +231,42 @@ fn checkRequiredConfigKeys(allocator: std.mem.Allocator, config: *root.config, l
     }
 }
 
-/// Create the full application: config, logging, container/datasources, and the
-/// HTTP + metrics servers. Call `run()` to start serving.
+/// Create the full application: config, logging, container and datasources, and
+/// the HTTP + metrics servers. Call `run()` to start serving.
 pub fn new(allocator: std.mem.Allocator, io: std.Io, em: *EnvMap) !*App {
     const app = try initBase(allocator, io, em);
 
-    // register metrics server
     app.metriczServer = try root.metriczServer.create(allocator, app.container);
 
-    // register http server
     app.httpServer = root.httpServer.create(allocator, app.container) catch |e| switch (e) {
         error.OutOfMemory => return error.BootstrapArenaExhausted,
         else => return e,
     };
-    // register auth provider refresher job
     try app.addOAuthKeyRefresher();
 
     return app;
 }
 
-/// Create an application for command-line (non-HTTP) use. Everything is wired up
-/// (config, logging, container/datasources, migrations) but no HTTP server or
-/// metrics server is started. Register subcommands with `SubCommand` and invoke
-/// with `runCmd`.
+/// Create an application for command-line (non-HTTP) use. Everything is wired
+/// (config, logging, container, datasources, migrations) but no HTTP or metrics
+/// server starts. Register subcommands with `subCommand` and invoke with `runCmd`.
 pub fn newCmd(allocator: std.mem.Allocator, io: std.Io, em: *EnvMap) !*App {
     return initBase(allocator, io, em);
 }
 
-/// Frees the bootstrap arena backing. Call only after all framework
-/// subsystems have been torn down (end of `run`), since the container's maps and
-/// other bootstrap singletons live inside that region.
-pub fn deinit(self: *Self) void {
+/// Free the bootstrap arena backing. Call only after all framework subsystems are
+/// torn down (end of `run`), because the container maps and other bootstrap
+/// singletons live in that region.
+pub fn deinit(self: *App) void {
     self.allocator.free(self.bootstrap_backing);
 }
 
-/// Full teardown of every framework subsystem and the container. Safe to call
-/// exactly once after the app stops serving (server) or after a CLI command
-/// finishes (`runCmd`). Frees the `App` struct itself, so do not touch `self`
-/// afterwards. Idempotent guards on optional subsystems mean it is also correct
-/// for the CLI path, where the HTTP/metrics servers and pub/sub threads were
-/// never started.
-pub fn destroy(self: *Self) void {
+/// Tear down all framework subsystems and the container. Call it exactly once
+/// after the app stops serving (server) or after a CLI command finishes
+/// (`runCmd`). It frees the `App` struct itself, so do not touch `self` later.
+/// Optional subsystem guards also make it correct for the CLI path, where the
+/// HTTP/metrics servers and pub/sub threads never started.
+pub fn destroy(self: *App) void {
     if (self.metriczThread) |mthread| {
         self.metriczServer.stop();
         mthread.join();
@@ -283,24 +276,23 @@ pub fn destroy(self: *Self) void {
     if (self.cronz) |cronz| {
         cronz.destroy();
     }
-    // Nats / mqtt / Kafka are torn down by `container.destroy()` below, which is
-    // their single owner. Destroying them here too double-frees the same structs
+    // `container.destroy()` owns teardown of Nats, MQTT, and Kafka. Destroying
+    // them here too would double-free the same structs.
     self.migrations.deinit();
     self.subcommands.deinit();
     self.container.destroy();
 
-    // Flush any in-flight OpenTelemetry spans/metrics and stop its background
-    // exporters before the process exits. No-op when OTel is disabled (no endpoint).
+    // Flush in-flight OpenTelemetry spans and metrics, and stop background
+    // exporters before exit. No-op when OTel is disabled (no endpoint).
     self.otelProvider.shutdown();
 
-    // All framework subsystems are torn down; release the bootstrap arena.
+    // Release the bootstrap arena after all framework subsystems are down.
     self.deinit();
 
-    // Finally, free the `App` struct itself.
     self.allocator.destroy(self);
 }
 
-fn getLogLevel(_: *Self, level: []const u8) u8 {
+fn getLogLevel(_: *App, level: []const u8) u8 {
     if (std.mem.eql(u8, level, "debug")) {
         return 0;
     } else if (std.mem.eql(u8, level, "info")) {
@@ -318,8 +310,8 @@ fn getLogLevel(_: *Self, level: []const u8) u8 {
     return 1;
 }
 
-/// Parses a log-level name into its numeric value. Returns `null` for unknown
-/// names. Mirrors `getLogLevel` but errors instead of defaulting to `info`.
+/// Parse a log-level name into its numeric value. Returns `null` for unknown
+/// names. Like `getLogLevel` but errors instead of defaulting to `info`.
 pub fn parseLogLevel(level: []const u8) ?u8 {
     if (std.mem.eql(u8, level, "debug")) {
         return 0;
@@ -337,10 +329,10 @@ pub fn parseLogLevel(level: []const u8) ?u8 {
     return null;
 }
 
-/// Register a CLI subcommand. `name` is the token the user passes after the
-/// program (e.g. `myapp migrate`). `handler` receives a `Context` whose
-/// `params` map holds parsed `--flag value` / `--flag=value` pairs.
-pub fn SubCommand(self: *App, name: []const u8, handler: CliHandler, opts: SubCommandOpts) !void {
+/// Register a CLI subcommand. `name` is the token passed after the program
+/// (e.g. `myapp migrate`). The handler gets a `Context` whose `params` map holds
+/// parsed `--flag value` / `--flag=value` pairs, read with `ctx.cliParam`.
+pub fn subCommand(self: *App, name: []const u8, handler: CliHandler, opts: SubCommandOpts) !void {
     try self.subcommands.put(name, .{
         .name = name,
         .handler = handler,
@@ -350,20 +342,18 @@ pub fn SubCommand(self: *App, name: []const u8, handler: CliHandler, opts: SubCo
 }
 
 /// Run a command-line application: parse argv, dispatch to a registered
-/// subcommand, and execute its handler with a pre-built CLI `Context`.
-/// `args` is typically `init.minimal.args` from a `std.process.Init` main
-/// parameter.
+/// subcommand, and run its handler with a prebuilt CLI `Context`. `args` is
+/// typically `init.minimal.args` from a `std.process.Init` main parameter.
 pub fn runCmd(self: *App, args: std.process.Args) !void {
-    // Tear down the whole app (container, metricz, datasources, logger, config)
-    // on every exit path — including early `help`/`unknown command` returns — so
-    // the CLI does not leak the bootstrap-wired allocations. `destroy` frees the
-    // `App` struct itself, which is safe because nothing touches `self` after
-    // `runCmd` returns.
+    // Destroy the whole app (container, metricz, datasources, logger, config) on
+    // every exit path, including early `help` and unknown-command returns. This
+    // prevents leaks of bootstrap-wired allocations. `destroy` frees the `App`
+    // struct itself, which is safe because nothing touches `self` afterwards.
     defer self.destroy();
 
     var it = std.process.Args.Iterator.init(args);
 
-    // skip the program name (argv[0]).
+    // Skip argv[0] (program name).
     _ = it.next() orelse {
         self.printCliHelp();
         return;
@@ -388,14 +378,14 @@ pub fn runCmd(self: *App, args: std.process.Args) !void {
         return error.UnknownCliCommand;
     };
 
-    // run registered startup hooks (e.g. migrations) before the command body.
+    // Run startup hooks (e.g. migrations) before the command body.
     if (self.startupHook) |hook| {
         var hctx = try root.Context.initCli(self.allocator, self.container);
         defer hctx.params.deinit();
         try hook(&hctx);
     }
 
-    // build the command context and parse remaining args into params.
+    // Build the command context and parse the remaining args into params.
     var ctx = try root.Context.initCli(self.allocator, self.container);
     defer ctx.params.deinit();
     while (it.next()) |raw| {
@@ -437,7 +427,7 @@ pub fn printCliHelp(self: *App) void {
     }
 }
 
-/// Maps a numeric log level back to its name.
+/// Map a numeric log level back to its name.
 pub fn logLevelName(level: u8) []const u8 {
     return switch (level) {
         0 => "debug",
@@ -449,9 +439,9 @@ pub fn logLevelName(level: u8) []const u8 {
     };
 }
 
-/// Hot-reloads the log level at runtime without a restart. Returns `false` if
-/// `level` is not a recognized name (the current level is left unchanged).
-pub fn setLogLevel(self: *Self, level: []const u8) bool {
+/// Reload the log level at runtime without a restart. Returns `false` if
+/// `level` is not a recognized name; the current level stays unchanged.
+pub fn setLogLevel(self: *App, level: []const u8) bool {
     const v = parseLogLevel(level) orelse return false;
     self.log.logLevel = v;
     return true;
@@ -463,9 +453,9 @@ const remoteLogLevelService = "zero-remote-log";
 /// JSON response shape expected from the remote log-level endpoint.
 const remoteLogLevelResponse = struct { level: []const u8 };
 
-/// Cron hook that pulls the current log level from the configured remote endpoint
-/// and applies it internally via `parseLogLevel`. Registered by `startRemoteLogLevel`
-/// when `REMOTE_LOG_URL` is set.
+/// Cron hook that fetches the current log level from the configured remote
+/// endpoint and applies it via `parseLogLevel`. `startRemoteLogLevel` registers
+/// it when `REMOTE_LOG_URL` is set.
 fn remoteLogLevelSync(ctx: *root.Context) !void {
     const client = ctx.getService(remoteLogLevelService) orelse return;
     const resp = try client.get(ctx, remoteLogLevelResponse, "", null, null);
@@ -476,11 +466,11 @@ fn remoteLogLevelSync(ctx: *root.Context) !void {
     }
 }
 
-/// When `REMOTE_LOG_URL` is configured, registers an outbound HTTP client for it and
-/// a cron job that fetches the remote level every `REMOTE_LOG_REFRESH_INTERVAL` seconds
-/// (default 30) and adjusts the in-process log level. No-op when the URL is unset, so
-/// the feature is opt-in via config and never exposes an endpoint on this service.
-pub fn startRemoteLogLevel(self: *Self) !void {
+/// When `REMOTE_LOG_URL` is set, register an outbound HTTP client for it and a
+/// cron job that fetches the remote level every `REMOTE_LOG_REFRESH_INTERVAL`
+/// seconds (default 30) and adjusts the in-process log level. No-op when the URL
+/// is unset. This feature is opt-in via config and exposes no endpoint here.
+pub fn startRemoteLogLevel(self: *App) !void {
     const url = self.config.getOrDefault("REMOTE_LOG_URL", "");
     if (url.len == 0) return;
 
@@ -494,35 +484,36 @@ pub fn startRemoteLogLevel(self: *Self) !void {
     try self.addCronJob(schedule, "remote-log-level-sync", remoteLogLevelSync);
 }
 
-/// Extracts a single query parameter value (e.g. `?id=uuid`) from the current
-/// request. Returns the value subslice, or `null` when the parameter is absent.
-/// httpz parses the query string into a key/value map, so we read it via `.get`.
+/// Extract a single query parameter value (e.g. `?id=uuid`) from the current
+/// request. Returns the value subslice, or `null` when absent. httpz parses the
+/// query string into a key/value map, so read it via `.get`.
 fn queryParam(ctx: *root.Context, name: []const u8) ?[]const u8 {
     const qs = ctx.request.?.query() catch return null;
     return qs.get(name);
 }
 
-/// `GET /remote.log.service?id=<uuid>` — returns the current in-process log
-/// level for the given service id as `{ "data": { "id":..., "level":... } }`.
+/// `GET /remote.log.service?id=<uuid>` returns the current in-process log level
+/// for the given service id as `{ "data": { "id":..., "level":... } }`.
 fn remoteLogServiceGet(ctx: *root.Context) !void {
     const id = queryParam(ctx, "id") orelse "";
     const level = logLevelName(ctx.container.log.logLevel);
     try ctx.json(.{ .id = id, .level = level });
 }
 
-pub fn onStartup(self: *Self, hook: fn (*root.Context) anyerror!void) void {
+pub fn onStartup(self: *App, hook: fn (*root.Context) anyerror!void) void {
     self.startupHook = &hook;
 }
 
-/// Register a long-lived outbound websocket connection. Mirrors `addHttpService`:
-/// the client is created from `opts` and tracked by `name` in the container, so it
-/// is joined and freed on app exit (no leaked thread or `Context`). `name` resolves
-/// outbound auth + circuit-breaker config from `SERVICE_<NAME>_*` env; explicit
-/// `opts` values override those defaults. The optional `on_open` fires once after
-/// the handshake so the caller can send a subscribe/login frame. Returns the client
-/// so the caller can wire it into `userdata` (e.g. to reply to heartbeats).
+/// Register a long-lived outbound websocket connection. Like `addHttpService`,
+/// the client is built from `opts` and tracked by `name` in the container, so it
+/// is joined and freed on app exit (no leaked thread or `Context`). `name`
+/// resolves outbound auth and circuit-breaker config from `SERVICE_<NAME>_*` env;
+/// explicit `opts` values override those defaults. The optional `on_open` fires
+/// once after the handshake so the caller can send a subscribe/login frame.
+/// Returns the client so the caller can wire it into `userdata` (e.g. to reply
+/// to heartbeats).
 pub fn addWebsocketClient(
-    self: *Self,
+    self: *App,
     name: []const u8,
     url: []const u8,
     opts: wsclient.Options,
@@ -545,13 +536,13 @@ pub fn addWebsocketClient(
     return client;
 }
 
-/// Returns the metrics registry so apps can register custom counters, gauges,
-/// and histograms that are exposed on the `/metrics` endpoint.
-pub fn Metric(self: *Self) *root.metricz {
+/// Return the metrics registry so apps can register custom counters, gauges, and
+/// histograms exposed on the `/metrics` endpoint.
+pub fn metric(self: *App) *root.metricz {
     return self.container.metricz;
 }
 
-fn runStartupHooks(self: *Self) !void {
+fn runStartupHooks(self: *App) !void {
     if (self.startupHook == null) {
         return;
     }
@@ -559,12 +550,19 @@ fn runStartupHooks(self: *Self) !void {
     const _req: ?*httpz.Request = null;
     const _res: *httpz.Response = undefined;
     var context = try Context.init(self.container.allocator, self.container, _req, _res);
-    // The startup `Context` (and its Postgres session) is heap-allocated from the
-    // container allocator and is not request-scoped, so free the session here.
+    // The startup `Context` is not request-scoped, so the container allocator
+    // owns its SQL session. Free it for whichever SQL backend is wired; SQLite
+    // and MySQL sessions leaked here before.
     defer {
+        const allocator = self.container.allocator;
         if (self.container.SQL != null) {
-            const session = @as(*root.SQL, @ptrCast(@alignCast(context.SQL.ptr)));
-            self.container.allocator.destroy(session);
+            allocator.destroy(@as(*root.SQL, @ptrCast(@alignCast(context.SQL.ptr))));
+        } else if (self.container.MySQL != null) {
+            allocator.destroy(@as(*root.MySQL, @ptrCast(@alignCast(context.SQL.ptr))));
+        } else if (self.container.SQLite != null) {
+            if (comptime build_options.sqlite) {
+                allocator.destroy(@as(*root.SQLite, @ptrCast(@alignCast(context.SQL.ptr))));
+            }
         }
     }
 
@@ -581,7 +579,7 @@ fn runStartupHooks(self: *Self) !void {
     }
 }
 
-fn printPid(self: *Self) !void {
+fn printPid(self: *App) !void {
     const appName = self.config.getOrDefault("APP_NAME", "NA");
     var buffer: []u8 = undefined;
     buffer = try self.container.allocator.alloc(u8, 100);
@@ -590,13 +588,11 @@ fn printPid(self: *Self) !void {
     self.container.allocator.free(buffer);
 }
 
-fn prepareDefaultRoutes(self: *Self) !void {
-    // register live and health check routes
+fn prepareDefaultRoutes(self: *App) !void {
     self.httpServer.router.get(constants.LIVE_PATH, live, .{});
     self.httpServer.router.get(constants.HEALTH_PATH, health, .{});
     self.httpServer.router.get(constants.STARTUP_PATH, startup, .{});
 
-    // remote log service: expose the current in-process log level for a service id
     self.httpServer.router.get("/remote.log.service", remoteLogServiceGet, .{});
 
     self.httpServer.router.get(constants.OPEN_API_PATH, openAPIHandler, .{});
@@ -605,56 +601,40 @@ fn prepareDefaultRoutes(self: *Self) !void {
 
     self.httpServer.router.get("/favicon.ico", favIcon, .{});
 
-    // register static routes
     self.httpServer.router.get("/*", staticDirectory, .{});
     var buf: [256]u8 = undefined;
     const buffer = try std.fmt.bufPrint(&buf, "registered static files from directory {s}", .{constants.STATIC_DIR});
     self.log.info(buffer);
-
-    // add open api spec if available
 }
 
-pub fn run(self: *Self) !void {
-    // run startup hooks
+pub fn run(self: *App) !void {
     try self.runStartupHooks();
-
-    // add default routes
     try self.prepareDefaultRoutes();
-
-    // start pubsub
     try self.startPubSubSubscriptions();
-
-    // inject graceful shutdown handler for both servers
     try self.startShutdownHandler();
-
-    // opt-in: pull log level from a remote endpoint on a cron schedule
     try self.startRemoteLogLevel();
-
-    // try self.startMetricsServer();
     try self.startMetricsServer();
 
-    // Health snapshot refresher. Runs the registered checks on its
-    // own thread and publishes them for `GET /.well-known/health` so a hung
-    // dependency can't wedge the probe. No-op when HEALTH_SNAPSHOT_REFRESH_MS=0.
+    // Health snapshot refresher. Runs the registered checks on its own thread and
+    // publishes them for `GET /.well-known/health`, so a hung dependency cannot
+    // wedge the probe. No-op when HEALTH_SNAPSHOT_REFRESH_MS=0.
     self.container.startHealthRefresher();
 
     const http_thread = try self.prepareHttpServer();
 
-    // HTTP server is now listening — signal the startup probe as ready.
+    // The HTTP server is now listening; signal the startup probe as ready.
     self.container.started.store(true, .monotonic);
 
     // Graceful shutdown (bounded drain):
     //   1. The signal handler only sets `shutdown_requested`. On seeing it, this
-    //      thread stops the HTTP server and the cron scheduler. No teardown runs
-    //      in the signal handler itself: logging and thread joins are not
-    //      async-signal-safe.
+    //      thread stops the HTTP server and cron scheduler. The signal handler
+    //      does no teardown: logging and thread joins are not async-signal-safe.
     //   2. In-flight requests (handler.in_flight) get up to
-    //      SHUTDOWN_DRAIN_TIMEOUT_MS to finish; default 10s. No new requests are
+    //      SHUTDOWN_DRAIN_TIMEOUT_MS to finish (default 10s). No new requests are
     //      accepted in this window.
-    //   3. After the timeout any request still in flight is cut and the server
-    //      is torn down. Worker-side keep-alive connection draining is NOT
-    //      implemented in the bundled httpz fork, so idle keep-alive
-    //      connections are closed at teardown rather than flushed.
+    //   3. After the timeout, any in-flight request is cut and the server is torn
+    //      down. The bundled httpz fork has no worker-side keep-alive draining, so
+    //      idle keep-alive connections close at teardown instead of being flushed.
     const drain_timeout_ms: u64 = blk: {
         const v = self.container.config.getAsInt("SHUTDOWN_DRAIN_TIMEOUT_MS") catch 0;
         break :blk if (v == 0) 10_000 else @as(u64, v);
@@ -664,7 +644,7 @@ pub fn run(self: *Self) !void {
     }
 
     // Stop accepting and stop scheduling from the main thread. Both are atomic
-    // flag stores or ordinary joins; neither is safe from a C signal handler.
+    // flag stores or ordinary joins; neither is safe in a C signal handler.
     self.httpServer.shutdown();
     if (self.cronz) |c| {
         c.stop();
@@ -685,23 +665,23 @@ pub fn run(self: *Self) !void {
         self.container.log.warn(msg);
     }
 
-    // The http server has stopped (e.g. after a SIGINT/SIGTERM via the
-    // shutdown handler). Tear down the rest in NORMAL execution flow — never
-    // from the signal handler itself, where joining threads or freeing client
-    // state (while their background threads are still running) is UB/deadlock
-    // and can leave the process hanging (e.g. the NATS io_task thread).
+    // The HTTP server has stopped (e.g. after SIGINT/SIGTERM via the shutdown
+    // handler). Tear down the rest in normal execution flow, never from the signal
+    // handler itself. Joining threads or freeing client state while their
+    // background threads still run is UB or deadlock, and can leave the process
+    // hanging (e.g. the NATS io_task thread).
     http_thread.join();
     self.httpServer.http.deinit();
     self.allocator.destroy(self.httpServer);
 
-    // Stop the health-refresher thread and join it before the container is freed;
-    // the loop reads container fields, so freeing first would be a use-after-free.
+    // Stop the health-refresher thread and join it before the container is freed.
+    // The loop reads container fields, so freeing first would be a use-after-free.
     self.container.stopHealthRefresher();
 
     self.destroy();
 }
 
-fn startPubSubSubscriptions(self: Self) !void {
+fn startPubSubSubscriptions(self: App) !void {
     if (self.container.mqtt) |pubsub| {
         self.container.log.info("starting mqtt subscriptions");
         try pubsub.startSubscription();
@@ -727,15 +707,15 @@ fn startPubSubSubscriptions(self: Self) !void {
     }
 }
 
-fn startShutdownHandler(_: Self) !void {
-    // interrupt signal
+fn startShutdownHandler(_: App) !void {
+    // Interrupt signal.
     std.posix.sigaction(std.posix.SIG.INT, &.{
         .handler = .{ .handler = shutdown },
         .mask = std.posix.sigemptyset(),
         .flags = 0,
     }, null);
 
-    // terminate signal
+    // Terminate signal.
     std.posix.sigaction(std.posix.SIG.TERM, &.{
         .handler = .{ .handler = shutdown },
         .mask = std.posix.sigemptyset(),
@@ -744,37 +724,33 @@ fn startShutdownHandler(_: Self) !void {
 }
 
 fn shutdown(_: std.c.SIG) callconv(.c) void {
-    // An atomic store is the only operation that is safe here. Logging,
-    // stopping the listener and joining threads all allocate or take locks;
-    // `run()` performs them once it observes this flag.
+    // An atomic store is the only operation that is safe here. Logging, stopping
+    // the listener, and joining threads allocate or take locks. `run()` does those
+    // once it observes this flag.
     shutdown_requested.store(true, .monotonic);
 }
 
-/// Programmatic shutdown for an embedder. Runs on a normal thread, so ordinary
-/// teardown is allowed. If `run()` is active it observes the flag and stops the
+/// Programmatic shutdown for an embedder. It runs on a normal thread, so ordinary
+/// teardown is allowed. If `run()` is active, it observes the flag and stops the
 /// HTTP listener; a CLI app has no listener to stop.
-pub fn shutdownApp(self: *Self) void {
+pub fn shutdownApp(self: *App) void {
     shutdown_requested.store(true, .monotonic);
     if (self.cronz) |cronz| {
         cronz.stop();
     }
 }
 
-fn startMetricsServer(self: *Self) !void {
+fn startMetricsServer(self: *App) !void {
     self.log.debug("metrics server is initialized");
     self.metriczThread = try self.metriczServer.Run();
     self.log.debug("metrics server started");
 }
 
-pub fn prepareHttpServer(self: Self) !std.Thread {
+pub fn prepareHttpServer(self: App) !std.Thread {
     const buffer: []u8 = try self.container.allocator.alloc(u8, 100);
     const msg = try std.fmt.bufPrint(buffer, "Starting server on port: {d}", .{self.httpServer.port});
     self.container.log.info(msg);
     self.container.allocator.free(buffer);
-
-    // register signal handlers
-    // TODO: make it clean
-    // try self.startShutdownHandler();
 
     return self.httpServer.run() catch |err| {
         var fail_buf: [128]u8 = undefined;
@@ -800,7 +776,6 @@ fn favIcon(ctx: *Context) !void {
     };
     defer f.close(ctx.io);
 
-    // Read the file into a buffer.
     const stat = f.stat(ctx.io) catch |err| {
         var buffer: []u8 = try ctx.allocator.alloc(u8, 100);
         buffer = try std.fmt.bufPrint(buffer, "favorite icon not found, using default {s}", .{
@@ -823,11 +798,11 @@ fn favIcon(ctx: *Context) !void {
     ctx.response.body = buffer;
 }
 
-/// Join `root` with a URL-relative `rel` and return an owned path that is
-/// guaranteed to stay inside `root`. Any `..` segment is rejected (path
-/// traversal) and `.`/empty segments are collapsed. This is the single guard
-/// against static-file traversal; every static-serving path must go
-/// through it rather than concatenating `url.path` directly.
+/// Join `root` with the URL-relative `rel` and return an owned path that is
+/// guaranteed to stay inside `root`. Reject any `..` segment (path traversal) and
+/// collapse `.`/empty segments. This is the single guard against static-file
+/// traversal; every static-serving path must use it instead of joining
+/// `url.path` directly.
 fn safeStaticPath(allocator: std.mem.Allocator, base: []const u8, rel: []const u8) ![]const u8 {
     var out = std.array_list.Managed(u8).init(allocator);
     errdefer out.deinit();
@@ -847,7 +822,7 @@ test "safeStaticPath rejects traversal and stays under root" {
     // No `..` escapes the root.
     try std.testing.expectError(error.PathTraversal, safeStaticPath(a, "/srv/static", "/../etc/passwd"));
     try std.testing.expectError(error.PathTraversal, safeStaticPath(a, "/srv/static", "a/../../b"));
-    // Normal paths are joined and contained.
+    // Normal paths are joined and stay contained.
     const p1 = try safeStaticPath(a, "/srv/static", "/foo/bar.css");
     defer a.free(p1);
     try std.testing.expectEqualStrings("/srv/static/foo/bar.css", p1);
@@ -860,7 +835,6 @@ fn readFile(ctx: *Context, path: []const u8) ![]const u8 {
     var f = try std.Io.Dir.cwd().openFile(ctx.io, path, .{});
     defer f.close(ctx.io);
 
-    // Read the file into a buffer.
     const stat = try f.stat(ctx.io);
     const buffer = try ctx.allocator.alloc(u8, stat.size);
     _ = try f.readPositionalAll(ctx.io, buffer, 0);
@@ -934,7 +908,7 @@ fn swaggerDirectory(ctx: *Context) !void {
 }
 
 fn staticDirectory(ctx: *Context) !void {
-    // user-registered mounts take precedence over the embedded static dir
+    // User-registered mounts take precedence over the embedded static dir.
     if (ctx.container.staticMounts.items.len > 0) {
         if (root.container.staticResolve(ctx.container.staticMounts.items, ctx.request.?.url.path)) |hit| {
             var rel = hit.rel;
@@ -988,17 +962,17 @@ pub fn health(ctx: *Context) !void {
     defer components.deinit(ctx.allocator);
 
     // A background refresher runs the registered checks off the request path and
-    // publishes them under the guard, so a hung dependency wedges only the
-    // refresher while this probe keeps answering from the last known state.
-    // Before the first cycle (or when the snapshot went stale) the checks are
-    // run inline once and republished, so the probe never serves a fake state.
+    // publishes them under the guard. A hung dependency wedges only the refresher
+    // while this probe answers from the last known state. Before the first cycle
+    // (or when the snapshot is stale), run the checks inline once and republish,
+    // so the probe never serves a fake state.
     const refresh_ms = ctx.container.health_refresh_ms;
     if (refresh_ms > 0 and !ctx.container.healthSnapshotFresh(refresh_ms)) {
         ctx.container.runAndPublishHealthChecks();
     }
     if (refresh_ms > 0) {
-        // A failed lock means a broken mutex, not contention; erroring out beats
-        // reading the slice unsynchronized.
+        // A failed lock means a broken mutex, not contention. Erroring out is
+        // better than reading the slice without synchronization.
         ctx.container.health_snapshot_mu.lock(ctx.io) catch return;
         defer ctx.container.health_snapshot_mu.unlock(ctx.io);
         if (ctx.container.health_snapshot) |rows| {
@@ -1012,7 +986,7 @@ pub fn health(ctx: *Context) !void {
             }
         }
     } else {
-        // Snapshot mode disabled: run checks synchronously on this probe, as
+        // Snapshot mode is disabled: run checks synchronously on this probe, as
         // before. A hung check blocks this request (documented limitation).
         for (ctx.container.healthChecks.items) |*hc| {
             if (ctx.container.runHealthCheck(hc)) {
@@ -1059,9 +1033,9 @@ pub fn live(ctx: *Context) !void {
     try ctx.response.json(.{ .status = constants.STATUS_UP }, .{});
 }
 
-/// Startup probe: returns 200 only after `App.run()` has finished wiring and
+/// Startup probe: returns 200 only after `App.run()` has wired everything and
 /// the HTTP server is listening. Lets k8s use a dedicated probe with a longer
-/// timeout so a slow startup (migrations, cold cache) doesn't kill the pod.
+/// timeout so a slow startup (migrations, cold cache) does not kill the pod.
 pub fn startup(ctx: *Context) !void {
     if (ctx.container.started.load(.monotonic)) {
         ctx.response.setStatus(.ok);
@@ -1072,27 +1046,27 @@ pub fn startup(ctx: *Context) !void {
     }
 }
 
-/// Registers a custom health check surfaced by `GET /.well-known/health`.
-/// `check` must return normally when the component is healthy and error
-/// otherwise; it receives the app `container` so it can probe datasources.
-pub fn addHealthCheck(self: Self, name: []const u8, check: *const fn (*root.container) anyerror!void) !void {
+/// Register a custom health check surfaced by `GET /.well-known/health`. `check`
+/// must return normally when the component is healthy and error otherwise. It
+/// receives the app `container` so it can probe datasources.
+pub fn addHealthCheck(self: App, name: []const u8, check: *const fn (*root.container) anyerror!void) !void {
     try self.container.addHealthCheckEntry(name, check);
 }
 
-/// Loads RBAC rules from the `RBAC_CONFIG` env var, parsed as JSON in the
-/// endpoint-rule format (see `rbacFromJson`). Only the JSON notation is
-/// supported — there is no `RBAC_ROLE_*` env-var form.
-pub fn rbacFromEnv(self: *Self) !void {
+/// Load RBAC rules from the `RBAC_CONFIG` env var, parsed as JSON in the
+/// endpoint-rule format (see `rbacFromJson`). Only the JSON form is supported;
+/// there is no `RBAC_ROLE_*` env-var form.
+pub fn rbacFromEnv(self: *App) !void {
     const json_config = self.container.config.getOrDefault("RBAC_CONFIG", "");
     if (json_config.len > 0) {
         try self.rbacFromJson(json_config);
     }
 }
 
-/// Parses RBAC rules from a JSON string in the endpoint-rule format:
+/// Parse RBAC rules from a JSON string in the endpoint-rule format:
 /// `{"permissions":[...],"endpoint":"...","methods":[...],"exempt":bool}`,
-/// accepted as a single object or an array of such objects.
-pub fn rbacFromJson(self: *Self, json_config: []const u8) !void {
+/// given as one object or an array of objects.
+pub fn rbacFromJson(self: *App, json_config: []const u8) !void {
     if (self.container.rbac == null) {
         self.container.rbac = try self.container.allocator.create(root.rbac.RBAC);
         self.container.rbac.?.* = root.rbac.RBAC.init(self.container.allocator);
@@ -1100,8 +1074,8 @@ pub fn rbacFromJson(self: *Self, json_config: []const u8) !void {
     try self.container.rbac.?.fromJson(self.container.allocator, json_config);
 }
 
-/// Reads a JSON RBAC config from `path` (see `rbacFromJson` for the schema).
-pub fn rbacFromJsonFile(self: *Self, path: []const u8) !void {
+/// Read a JSON RBAC config from `path` (see `rbacFromJson` for the schema).
+pub fn rbacFromJsonFile(self: *App, path: []const u8) !void {
     const buf = std.fs.cwd().readFileAlloc(self.container.allocator, path, 1 << 20) catch {
         return root.rbac.RbacError.InvalidRbacConfig;
     };
@@ -1109,44 +1083,43 @@ pub fn rbacFromJsonFile(self: *Self, path: []const u8) !void {
     try self.rbacFromJson(buf);
 }
 
-pub fn addWebsocket(self: Self, handler: *const fn (*root.Context) anyerror!void) !void {
+pub fn addWebsocket(self: App, handler: *const fn (*root.Context) anyerror!void) !void {
     self.httpServer.router.get("/ws", handler, .{});
 }
 
-pub fn get(self: Self, path: []const u8, handler: *const fn (*root.Context) anyerror!void) !void {
+pub fn get(self: App, path: []const u8, handler: *const fn (*root.Context) anyerror!void) !void {
     self.httpServer.router.get(path, handler, .{});
 }
 
-pub fn post(self: Self, path: []const u8, handler: *const fn (*root.Context) anyerror!void) !void {
+pub fn post(self: App, path: []const u8, handler: *const fn (*root.Context) anyerror!void) !void {
     self.httpServer.router.post(path, handler, .{});
 }
 
-pub fn put(self: Self, path: []const u8, handler: *const fn (*root.Context) anyerror!void) !void {
+pub fn put(self: App, path: []const u8, handler: *const fn (*root.Context) anyerror!void) !void {
     self.httpServer.router.put(path, handler, .{});
 }
 
-pub fn patch(self: Self, path: []const u8, handler: *const fn (*root.Context) anyerror!void) !void {
+pub fn patch(self: App, path: []const u8, handler: *const fn (*root.Context) anyerror!void) !void {
     self.httpServer.router.patch(path, handler, .{});
 }
 
-pub fn delete(self: Self, path: []const u8, handler: *const fn (*root.Context) anyerror!void) !void {
+pub fn delete(self: App, path: []const u8, handler: *const fn (*root.Context) anyerror!void) !void {
     self.httpServer.router.delete(path, handler, .{});
 }
 
-/// Registers a route for the RFC 10008 `QUERY` method — a safe, cacheable,
-/// body-bearing variant of GET. The handler runs only after `dispatch` has
-/// enforced the RFC's Content-Type rules (400 missing / 415 unsupported).
-/// Routing reuses httpz's `_other` method map, so no `Method` enum change is
-/// needed.
-pub fn query(self: *Self, path: []const u8, handler: *const fn (*root.Context) anyerror!void) !void {
+/// Register a route for the RFC 10008 `QUERY` method, a safe, cacheable variant
+/// of GET that carries a body. The handler runs only after `dispatch` enforces
+/// the RFC Content-Type rules (400 missing / 415 unsupported). Routing reuses
+/// httpz's `_other` method map, so no `Method` enum change is needed.
+pub fn query(self: *App, path: []const u8, handler: *const fn (*root.Context) anyerror!void) !void {
     self.httpServer.router.tryMethod("QUERY", path, handler, .{});
 }
 
-/// Registers a GraphQL-over-HTTP endpoint at `path`.
-/// `query_root`/`mutation_root` are resolver instances (plain Zig structs whose
-/// fields are constant values or `fn(*Context, Args) !T` resolvers). They must
-/// outlive the request (e.g. global `var` instances).
-pub fn graphql(self: *Self, comptime path: []const u8, comptime Query: type, comptime Mutation: ?type, query_root: *const Query, mutation_root: ?*const anyopaque) !void {
+/// Register a GraphQL-over-HTTP endpoint at `path`. `query_root` and
+/// `mutation_root` are resolver instances (plain Zig structs whose fields are
+/// constant values or `fn(*Context, Args) !T` resolvers). They must outlive the
+/// request (e.g. global `var` instances).
+pub fn graphql(self: *App, comptime path: []const u8, comptime Query: type, comptime Mutation: ?type, query_root: *const Query, mutation_root: ?*const anyopaque) !void {
     self.container.graphql_query = query_root;
 
     self.container.graphql_mutation = mutation_root;
@@ -1168,18 +1141,18 @@ fn makeGraphQLHandler(comptime Query: type, comptime Mutation: ?type) *const fn 
     return &Impl.handle;
 }
 
-pub fn addMigration(self: *Self, key: []const u8, m: *const migrate) !void {
-    // The migration registry owns its key copy: `map.put` stores the slice by
+pub fn addMigration(self: *App, key: []const u8, m: *const migrate) !void {
+    // The migration registry owns its key copy. `map.put` stores the slice by
     // pointer, so dup it into the container allocator. Otherwise the caller's
-    // buffer (e.g. the 256-byte slice from `utils.toStringFromInt`) would be both
-    // leaked and pointed at by a live map entry.
+    // buffer (e.g. the 256-byte slice from `utils.toStringFromInt`) would both
+    // leak and stay referenced by a live map entry.
     const epoch = try std.fmt.parseInt(i64, key, 10);
     try self.migrations.keys.append(epoch);
     const owned = try self.container.allocator.dupe(u8, key);
     try self.migrations.map.put(owned, m);
 }
 
-pub fn runMigrations(self: *Self) !void {
+pub fn runMigrations(self: *App) !void {
     self.migrations.run() catch |err| switch (err) {
         error.InvalidCharacter => {
             std.debug.print("{any}", .{err});
@@ -1191,7 +1164,7 @@ pub fn runMigrations(self: *Self) !void {
     };
 }
 
-pub fn addHttpService(self: *Self, name: []const u8, address: []const u8, opts: zeroClient.ServiceOptions) !void {
+pub fn addHttpService(self: *App, name: []const u8, address: []const u8, opts: zeroClient.ServiceOptions) !void {
     var resolved = zeroClient.fromEnv(self.container, name);
     if (opts.auth != null) {
         resolved.auth = opts.auth;
@@ -1211,7 +1184,7 @@ pub fn addHttpService(self: *Self, name: []const u8, address: []const u8, opts: 
     try self.container.registerZeroClient(service);
 }
 
-pub fn addCronJob(self: *Self, schedule: []const u8, name: []const u8, hook: fn (*root.Context) anyerror!void) !void {
+pub fn addCronJob(self: *App, schedule: []const u8, name: []const u8, hook: fn (*root.Context) anyerror!void) !void {
     if (self.cronz == null) {
         self.cronz = try Cronz.create(self.container);
     }
@@ -1219,10 +1192,10 @@ pub fn addCronJob(self: *Self, schedule: []const u8, name: []const u8, hook: fn 
     try self.cronz.?.addCron(schedule, name, hook);
 }
 
-/// Register an opt-in transactional outbox. Creates the outbox table lazily and
-/// starts a background cron poller that publishes pending rows to the configured
-/// pub/sub backend. See `src/outbox.zig` for the pattern.
-pub fn addOutbox(self: *Self, opts: outbox.Options) !void {
+/// Register an opt-in transactional outbox. It creates the outbox table lazily
+/// and starts a background cron poller that publishes pending rows to the
+/// configured pub/sub backend. See `src/outbox.zig` for the pattern.
+pub fn addOutbox(self: *App, opts: outbox.Options) !void {
     self.container.outbox_options = opts;
     const step = if (opts.poll_interval_minutes == 0) 1 else opts.poll_interval_minutes;
     var buf: [32]u8 = undefined;
@@ -1230,7 +1203,7 @@ pub fn addOutbox(self: *Self, opts: outbox.Options) !void {
     try self.addCronJob(schedule, "outbox-poll", outbox.outboxPoll);
 }
 
-pub fn addSubscription(self: *Self, topic: []const u8, hook: fn (*root.Context) anyerror!void) !void {
+pub fn addSubscription(self: *App, topic: []const u8, hook: fn (*root.Context) anyerror!void) !void {
     if (self.container.pubsub == null) {
         self.container.log.err("pubsub is disabled, topic subscription is not available.");
         return;
@@ -1239,10 +1212,10 @@ pub fn addSubscription(self: *Self, topic: []const u8, hook: fn (*root.Context) 
 }
 
 /// Register a named KV store backend (redis / nats_kv / memory / sqlite) and
-/// expose it on the request context via `ctx.GetKVStore(name)`. The first store
+/// expose it on the request context via `ctx.getKVStore(name)`. The first store
 /// registered (or the Redis client auto-registered on connect) becomes the
 /// default `ctx.KV`.
-pub fn addKVStore(self: *Self, name: []const u8, backend: root.kvstore.Backend, opts: root.kvstore.Options) !void {
+pub fn addKVStore(self: *App, name: []const u8, backend: root.kvstore.Backend, opts: root.kvstore.Options) !void {
     const store = try root.kvstore.build(self.container, backend, opts);
     try self.container.kvStores.put(name, store);
     if (self.container.defaultKV == null) {
@@ -1250,7 +1223,7 @@ pub fn addKVStore(self: *Self, name: []const u8, backend: root.kvstore.Backend, 
     }
 }
 
-pub fn addFileStore(self: *Self, name: []const u8, backend: root.filestore.Backend, opts: root.filestore.Options) !void {
+pub fn addFileStore(self: *App, name: []const u8, backend: root.filestore.Backend, opts: root.filestore.Options) !void {
     const store = try root.filestore.build(self.container, backend, opts);
     if (self.container.fileStores.fetchRemove(name)) |old| {
         old.value.deinit(self.container.allocator);
@@ -1262,53 +1235,51 @@ pub fn addFileStore(self: *Self, name: []const u8, backend: root.filestore.Backe
 }
 
 /// Register a named SQL datasource. The default datasource (wired from
-/// `DB_*`/`SQL_*` config) is always available as `ctx.SQL`; this adds an
-/// additional named one reachable via `ctx.GetSQL(name)` — for example a second
+/// `DB_*`/`SQL_*` config) is always available as `ctx.SQL`. This adds another
+/// named datasource reachable via `ctx.getSQL(name)`, for example a second
 /// Postgres cluster or a DuckDB analytics store alongside the primary.
-pub fn addSQL(self: *Self, name: []const u8, ds: root.Datasource) !void {
+pub fn addSQL(self: *App, name: []const u8, ds: root.Datasource) !void {
     try self.container.sqlStores.put(name, ds);
 }
 
 /// Register a named pub/sub backend. The default backend (wired from
-/// `PUBSUB_BACKEND`) is always available as `ctx.PubSub`; this adds an
-/// additional named one reachable via `ctx.GetPubSub(name)` (e.g. a second
-/// Kafka cluster or an MQTT broker alongside the primary).
-pub fn addPubSub(self: *Self, name: []const u8, ps: *root.PubSub) !void {
+/// `PUBSUB_BACKEND`) is available as `ctx.PubSub`, which fails every call with
+/// `error.PubSubNotConfigured` when none is configured. This adds another named
+/// backend reachable via `ctx.getPubSub(name)`, e.g. a second Kafka cluster or
+/// an MQTT broker alongside the primary.
+pub fn addPubSub(self: *App, name: []const u8, ps: *root.PubSub) !void {
     try self.container.pubSubBackends.put(name, ps);
 }
 
 /// Register the time-series datasource backend (influxdb). Exposed on the request
 /// context as `ctx.Timeseries`.
-pub fn addTimeseries(self: *Self, backend: root.timeseriesInterface.Backend, opts: root.timeseriesInterface.Options) !void {
+pub fn addTimeseries(self: *App, backend: root.timeseriesInterface.Backend, opts: root.timeseriesInterface.Options) !void {
     self.container.Timeseries = try root.Timeseries.build(self.container, backend, opts);
 }
 
 /// Register the search datasource backend (solr). Exposed on the request context
 /// as `ctx.Search`.
-pub fn addSearch(self: *Self, backend: root.searchInterface.Backend, opts: root.searchInterface.Options) !void {
+pub fn addSearch(self: *App, backend: root.searchInterface.Backend, opts: root.searchInterface.Options) !void {
     self.container.Search = try root.Search.build(self.container, backend, opts);
 }
 
 /// Register the NoSQL datasource backend (cassandra). Exposed on the request
 /// context as `ctx.NoSQL`.
-pub fn addNoSQL(self: *Self, backend: root.nosqlInterface.Backend, opts: root.nosqlInterface.Options) !void {
+pub fn addNoSQL(self: *App, backend: root.nosqlInterface.Backend, opts: root.nosqlInterface.Options) !void {
     self.container.NoSQL = try root.NoSQL.build(self.container, backend, opts);
     self.container.nosql_backend = backend;
 }
 
 /// Register the Couchbase document backend over N1QL/HTTP and expose it on the
 /// request context as `ctx.NoSQL`. No `libcouchbase` C library required.
-pub fn addCouchbase(self: *Self, opts: root.nosqlInterface.Options) !void {
+pub fn addCouchbase(self: *App, opts: root.nosqlInterface.Options) !void {
     self.container.NoSQL = try root.NoSQL.build(self.container, .couchbase, opts);
     self.container.nosql_backend = .couchbase;
 }
 
-/// Register the in-process OLAP SQL engine (DuckDB). Exposed on the request
-/// context as `ctx.SQL` (reusing the relational `Datasource` interface). When
-/// `path` is empty an in-memory database is used.
-/// Register the columnar OLAP SQL backend (ClickHouse) over HTTP and expose it
-/// on the request context as `ctx.SQL`. No native driver / C library required.
-pub fn addClickhouse(self: *Self, url: []const u8, database: []const u8, opts: struct { user: ?[]const u8 = null, password: ?[]const u8 = null }) !void {
+/// Register the ClickHouse columnar OLAP SQL backend over HTTP and expose it on
+/// the request context as `ctx.SQL`. No native driver or C library is required.
+pub fn addClickhouse(self: *App, url: []const u8, database: []const u8, opts: struct { user: ?[]const u8 = null, password: ?[]const u8 = null }) !void {
     const db = try root.ClickHouse.create(self.container.allocator, .{
         .url = url,
         .database = database,
@@ -1327,7 +1298,10 @@ pub fn addClickhouse(self: *Self, url: []const u8, database: []const u8, opts: s
     );
 }
 
-pub fn addDuckDB(self: *Self, path: []const u8) !void {
+/// Register the in-process OLAP SQL engine (DuckDB) and expose it on the request
+/// context as `ctx.SQL` (reusing the relational `Datasource` interface). When
+/// `path` is empty, an in-memory database is used.
+pub fn addDuckDB(self: *App, path: []const u8) !void {
     if (comptime !build_options.duckdb) return error.FeatureDisabled;
     const db = try root.DuckDB.create(self.container.allocator, path);
     self.container.DuckDB = db;
@@ -1350,12 +1324,12 @@ pub fn addDuckDB(self: *Self, path: []const u8) !void {
     self.container.log.info(msg);
 }
 
-/// Serves files from an on-disk directory `dir` under the URL `prefix`
-/// (must start with `/`). Files are resolved with a `/` boundary, so a mount
-/// at `/assets` serves `/assets/logo.png` from `<dir>/logo.png`, and the mount
-/// root serves `index.html`. Resolved through the `/*` static catch-all, so
+/// Serve files from an on-disk directory `dir` under the URL `prefix` (which
+/// must start with `/`). Files are resolved with a `/` boundary, so a mount at
+/// `/assets` serves `/assets/logo.png` from `<dir>/logo.png`, and the mount root
+/// serves `index.html`. Resolution goes through the `/*` static catch-all, so
 /// explicit routes still win.
-pub fn addStaticFiles(self: *Self, prefix: []const u8, dir: []const u8) !void {
+pub fn addStaticFiles(self: *App, prefix: []const u8, dir: []const u8) !void {
     if (prefix.len == 0 or prefix[0] != '/') {
         self.container.log.err("static mount prefix must start with '/'");
         return error.InvalidStaticPrefix;
@@ -1373,13 +1347,13 @@ pub fn addStaticFiles(self: *Self, prefix: []const u8, dir: []const u8) !void {
     self.container.log.info(msg);
 }
 
-/// Registers list/get/create/update/delete REST handlers for struct `T`
+/// Register list/get/create/update/delete REST handlers for struct `T`
 /// (see `zero.autocrud`).
-pub fn addRestHandlers(self: *Self, comptime T: type, comptime opts: root.AutoCrudOptions) !void {
+pub fn addRestHandlers(self: *App, comptime T: type, comptime opts: root.AutoCrudOptions) !void {
     return root.addRestHandlers(self, T, opts);
 }
 
-pub fn addKafkaSubscription(self: *Self, topic: []const u8, hook: fn (*root.Context) anyerror!void) !void {
+pub fn addKafkaSubscription(self: *App, topic: []const u8, hook: fn (*root.Context) anyerror!void) !void {
     if (self.container.Kafka == null) {
         self.container.log.err("pubsub is disabled, topic subscription is not available.");
         return;
@@ -1388,7 +1362,7 @@ pub fn addKafkaSubscription(self: *Self, topic: []const u8, hook: fn (*root.Cont
     try self.container.Kafka.?.addSubscriber(topic, hook);
 }
 
-pub fn addNatsSubscription(self: *Self, topic: []const u8, hook: fn (*root.Context) anyerror!void) !void {
+pub fn addNatsSubscription(self: *App, topic: []const u8, hook: fn (*root.Context) anyerror!void) !void {
     if (self.container.Nats == null) {
         self.container.log.err("pubsub is disabled, topic subscription is not available.");
         return;
@@ -1398,7 +1372,7 @@ pub fn addNatsSubscription(self: *Self, topic: []const u8, hook: fn (*root.Conte
 }
 
 /// Subscribe through the unified PubSub interface (backend-agnostic).
-pub fn addPubSubSubscription(self: *Self, topic: []const u8, hook: fn (*root.Context) anyerror!void) !void {
+pub fn addPubSubSubscription(self: *App, topic: []const u8, hook: fn (*root.Context) anyerror!void) !void {
     if (self.container.pubSub == null) {
         self.container.log.err("pubsub is disabled, topic subscription is not available.");
         return;
@@ -1408,7 +1382,7 @@ pub fn addPubSubSubscription(self: *Self, topic: []const u8, hook: fn (*root.Con
 }
 
 /// Subscribe to a Redis Pub/Sub channel (`PUBSUB_BACKEND=REDIS`).
-pub fn addRedisSubscription(self: *Self, topic: []const u8, hook: fn (*root.Context) anyerror!void) !void {
+pub fn addRedisSubscription(self: *App, topic: []const u8, hook: fn (*root.Context) anyerror!void) !void {
     if (self.container.Redis == null) {
         self.container.log.err("redis pubsub is disabled, topic subscription is not available.");
         return;
@@ -1417,7 +1391,7 @@ pub fn addRedisSubscription(self: *Self, topic: []const u8, hook: fn (*root.Cont
     try self.container.Redis.?.addSubscriber(topic, hook);
 }
 
-pub fn addOAuthKeyRefresher(self: *Self) anyerror!void {
+pub fn addOAuthKeyRefresher(self: *App) anyerror!void {
     if (self.httpServer.provider == null) {
         return;
     }
@@ -1429,9 +1403,8 @@ pub fn addOAuthKeyRefresher(self: *Self) anyerror!void {
                 // becomes "*/N * * * * *" (every N seconds); under an hour becomes
                 // "0 */N * * * *" (every N minutes at second 0); an hour or more
                 // becomes "0 0 */N * * *" (every N hours). The old code emitted
-                // "0 <refresh/60> * * * *" which ran the job once an hour instead of
-                // every interval, and produced an invalid minute (>59) for intervals
-                // >= 3600
+                // "0 <refresh/60> * * * *", which ran once an hour instead of every
+                // interval and produced an invalid minute (>59) for intervals >= 3600.
                 var schedule: []u8 = undefined;
                 if (provider.refreshInterval < 60) {
                     schedule = try std.fmt.allocPrint(self.container.allocator, "*/{d} * * * * *", .{provider.refreshInterval});
@@ -1445,7 +1418,6 @@ pub fn addOAuthKeyRefresher(self: *Self) anyerror!void {
                 defer self.container.allocator.free(schedule);
                 self.container.log.info(schedule);
 
-                //register http client
                 try self.addHttpService("zero-jwks-service", provider.pathUrl, zeroClient.ServiceOptions{
                     .circuitBreaker = .{},
                     .max_retries = 2,
@@ -1453,33 +1425,30 @@ pub fn addOAuthKeyRefresher(self: *Self) anyerror!void {
                     .timeout_ms = 5000,
                 });
 
-                // Surface JWKS freshness as a health probe so an unreachable IdP
-                // is observable (the refresh cron keeps retrying with backoff).
+                // Surface JWKS freshness as a health probe so an unreachable IdP is
+                // observable (the refresh cron keeps retrying with backoff).
                 try self.addHealthCheck("jwks", jwksHealthCheck);
 
-                //register job to refresh
                 try self.addCronJob(schedule, "zero-jwks-refresher", AuthProvider.refreshKeys);
 
                 // Eager initial key load: populate `pubKeys` before the first
-                // request so tokens validate immediately instead of failing with
-                // `TokenInvalidClaims` until the first cron tick (which can be many
-                // seconds away). The cron above keeps the keys fresh afterwards.
+                // request so tokens validate immediately. Otherwise requests fail
+                // with `TokenInvalidClaims` until the first cron tick, which can be
+                // many seconds away. The cron above keeps the keys fresh afterwards.
                 var ctx = root.Context.initCli(self.container.allocator, self.container) catch |e| {
                     self.container.log.any(e);
                     return;
                 };
                 AuthProvider.refreshKeys(&ctx) catch |e| self.container.log.any(e);
             },
-            else => {
-                // do nothing
-            },
+            else => {},
         }
     }
 }
 
-/// Health probe for the JWKS refresh path. Fails when the last refresh did not
-/// succeed, so an unreachable IdP is visible to Kubernetes even though the
-/// refresh cron keeps retrying with backoff.
+/// Health probe for the JWKS refresh path. It fails when the last refresh did
+/// not succeed, so Kubernetes sees an unreachable IdP even though the refresh
+/// cron keeps retrying with backoff.
 fn jwksHealthCheck(c: *root.container) anyerror!void {
     if (!c.authProvider.jwksHealthy()) {
         return error.JwksUnhealthy;

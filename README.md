@@ -1,29 +1,21 @@
-<img src="./static/zero-framework-backdrop.jpg">
-<br/>
+<p align="center">
+  <img src="./static/zero-v3.svg" alt="zero logo" width="128" height="128">
+</p>
+
+<h1 align="center">zero</h1>
+
+<p align="center"><strong>Build config-driven web / microservices in Zig. One Binary, No GC.</strong></p>
 
 <p align="center">
-  <table>
-    <tr style="background-color: #f8f8f8; text-align: center;">
-      <th style="padding: 12px; border: 1px solid #ddd;">Documentation</th>
-      <th style="padding: 12px; border: 1px solid #ddd;">DeepWiki</th>
-      <th style="padding: 12px; border: 1px solid #ddd;">Coverage</th>
-      <th style="padding: 12px; border: 1px solid #ddd;">Stability</th>
-      <th style="padding: 12px; border: 1px solid #ddd;">Build Status</th>
-    </tr>
-    <tr style="text-align: center;">
-      <td style="padding: 12px; border: 1px solid #ddd;"><a href="https://zerofmk.in">zerofmk.in</a></td>
-      <td style="padding: 12px; border: 1px solid #ddd;"><a href="https://deepwiki.com/im-ng/zero"><img src="./static/deepwiki.svg" alt="Ask DeepWiki"></a></td>
-      <td style="padding: 12px; border: 1px solid #ddd;"><img src="https://img.shields.io/badge/Coverage-89%25-green" alt="Coverage"></td>
-      <td style="padding: 12px; border: 1px solid #ddd;"><a href="https://im-ng.github.io/zero-extended/"><img src="https://img.shields.io/badge/soak_%2B_chaos_tests-13_services-green" alt="Soak and chaos tests"></a></td>
-      <td style="padding: 12px; border: 1px solid #ddd;"><a href="https://github.com/im-ng/zero/workflows/CI/badge.svg"><img src="https://github.com/im-ng/zero/workflows/CI/badge.svg" alt="Build Status"></a></td>
-    </tr>
-  </table>
+  <a href="https://zerofmk.in"><img src="https://img.shields.io/badge/docs-zerofmk.in-blue.svg" alt="Documentation"></a>
+  <a href="https://deepwiki.com/im-ng/zero"><img src="./static/deepwiki.svg" alt="Ask DeepWiki"></a>
+  <a href="https://github.com/im-ng/zero/actions/workflows/ci.yml"><img src="https://github.com/im-ng/zero/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/im-ng/zero.svg" alt="License"></a>
+  <img src="https://img.shields.io/badge/Coverage-89%25-green" alt="Coverage">
+  <a href="https://im-ng.github.io/zero-extended/"><img src="https://img.shields.io/badge/soak_%2B_chaos_tests-19_services-green" alt="Soak and chaos tests"></a>
+  <a href="https://api.securityscorecards.dev/projects/github.com/im-ng/zero"><img src="https://api.securityscorecards.dev/projects/github.com/im-ng/zero/badge" alt="OpenSSF Scorecard"></a>
 </p>
 <br/>
-
-# Zero Framework
-
-**One binary. No GC. Build config-driven microservices in Zig.**
 
 **Zero** is a batteries-included web framework for [Zig](https://ziglang.org). It wires REST, SQL, NoSQL, cache, pub/sub, auth, GraphQL, Protobuf, search, metrics, and tracing into one static binary, and you configure almost everything through `.env`.
 
@@ -35,11 +27,12 @@
 > [!note]
 > Zero is pre-1.0 and releases often as the core API settles. For production today,
 > pin the `stable-*` branch or a tagged release; `0.5.5` is the target where the
-> public API is considered stable enough for production load.
+> public API is considered stable enough for production load. The current
+> candidate is **v0.5.5-rc1**.
 
 | Branch            | Zero Version | Zig Support | Use it for      |
 | ----------------- | ------------ | ----------- | --------------- |
-| **main**          | 0.5.4        | 0.17.0      | latest features |
+| **main**          | 0.5.5-rc1    | 0.17.0      | latest features |
 | **stable-0.16.0** | 0.5.3        | 0.16.0      | stable features |
 | **stable-0.15.2** | 0.0.3        | 0.15.2      | older toolchain |
 
@@ -99,13 +92,12 @@ Install a specific version:
 sh install.sh v0.5.3
 ```
 
-The prebuilt binary dynamically links libc plus `librdkafka` and OpenSSL
-(`libssl`/`libcrypto`). If `zero --version` fails with a missing shared library,
-install them:
+The prebuilt binary is the migrator CLI. It dynamically links libc only —
+no OpenSSL, no librdkafka. If `zero --version` fails with a missing shared
+library, check your glibc version:
 
 ```bash
-apt install librdkafka-dev libssl-dev   # Debian/Ubuntu
-brew install rdkafka openssl            # macOS
+apt install libc6   # Debian/Ubuntu
 ```
 
 `duckdb` is only needed for `zero migrator` and DuckDB-backed features:
@@ -150,43 +142,49 @@ Start with [Getting Started](https://zerofmk.in/started) or jump straight to the
 
 See [feature parity](https://zerofmk.in/parity) for the full roadmap.
 
-## What's New in 0.5.4
+## What's New in 0.5.5-rc1
 
-Zero 0.5.4 requires Zig 0.17.0. Full detail is in the
-[release notes](./RELEASE_NOTES_0.5.4.md).
+Zero 0.5.5-rc1 is a release candidate for the 0.5.5 line and requires Zig
+0.17.0. Full detail is in the
+[release notes](https://zerofmk.in/release-notes.html).
 
-- **Zig 0.17**: `App.new(allocator, io, em)` passes the process I/O reactor into
-  `container` and `Context`. Examples and build scripts moved to the new
-  `std.Build` API. See [Getting Started](https://zerofmk.in/started).
+- **Breaking: camelCase public names**: `Context`, `App` and the pub/sub
+  interface now use camelCase. For example, `ctx.Param` is now `ctx.cliParam`,
+  `app.SubCommand` is now `app.subCommand`, and `PublishWithKey` is now
+  `publishWithKey`. No aliases remain. Update call sites before you upgrade.
 
-- **Security hardening**: MySQL escaping, constant-time API keys, strict Basic
-  auth, SigV4 vectors, and GraphQL literal checks. A signal now only sets a
-  flag. All teardown runs on the main thread.
+- **Breaking: `ctx.PubSub` and safe `ctx.SQL`**: `ctx.pubsub` is now
+  `ctx.PubSub`. With no backend, `publish` and `subscribe` return
+  `error.PubSubNotConfigured`. `ctx.SQL` returns `error.SQLNotConfigured` when
+  no SQL backend exists. Exhaustive dialect switches must handle `.none`.
 
-- **Outbound deadlines**: `SERVICE_<NAME>_TIMEOUT_MS` is enforced. A stalled
-  downstream returns `error.RequestTimeout`. `PublishWithKey` carries a
-  partition key for Kafka. See [Resilience](https://zerofmk.in/resilience).
+- **Breaking: `.env` limits**: The internal `.env` parser accepts files up to
+  1 MiB. It does not support `${VAR}` expansion, multiline quoted values or
+  the `export` prefix. `zero.dotenv`, `zero.regexp`, `zero.scheduler` and
+  `zero.cronJob` are removed.
 
-- **SQLite pool and WAL**: Requests borrow a pooled connection and queue when
-  all are busy. `SQLITE_POOL_SIZE` defaults to 4 and caps at 64. See
-  [SQLite](https://zerofmk.in/sqlite).
+- **Metrics bind address**: `METRICS_BIND` accepts `all` or `localhost`. The
+  new default is `all`, so Prometheus can scrape the pod or service IP. Set
+  `localhost` to keep the listener private to the pod.
 
-- **AutoCRUD through `ctx.SQL`**: Handlers get the circuit breaker and
-  datasource metrics. The dialect dispatcher picks `$N` or `?` per request.
-  See [Auto CRUD](https://zerofmk.in/auto-crud).
+- **Portable release binary**: The `zero` CLI has its own root module and
+  links libc only. The release build pins `-Dtarget=<target> -Dcpu=baseline`.
+  Release artifacts receive Sigstore attestations; actions and kcov images are
+  pinned to commits and digests.
 
-- **OpenTelemetry is stable**: Set an OTLP endpoint to turn it on. The metrics
-  cap honors `METRICS_CARDINALITY_LIMIT=0` and stays fast on fixed routes. See
-  [Observability](https://zerofmk.in/observability).
+- **Build and optional SQLite**: `build_common.zig` resolves all dependency
+  wiring and passes the target and optimize mode to each dependency.
+  `-Dsqlite=false` removes the SQLite module and driver. Examples pass the
+  feature flags through.
 
-- **Transactional outbox**: `addOutbox` gives a dialect-aware table, enqueue,
-  and poller for reliable publishing.
+- **Runtime and datasource fixes**: Postgres translates `?` placeholders for
+  `pgz`. Redis pub/sub keeps its reader and writer wrappers alive. Shared
+  DuckDB and DuckGres transaction teardown rolls back only the current
+  request's transaction.
 
-- **SBOM on tagged releases**: `final-sbom.json` is built from `build.zig.zon`.
-  The script fails if the dependency list comes back empty.
-
-- **New examples**: `zero-starter`, `zero-vault-pg`, `zero-gcs`,
-  `zero-rate-limit`, and `zero-supabase`.
+- **New example**: [`zero-hello-sqlite`](examples/zero-hello-sqlite) keeps the
+  Hello Zero `/json` route and adds persistent `GET /notes` and `POST /notes`
+  routes in one SQLite file.
 
 ## Examples
 
@@ -195,6 +193,7 @@ Every feature ships with a runnable example under [`examples/`](examples). Pick 
 **Basics**
 
 - [`zero-basic`](examples/zero-basic): JSON / text routes, DB read, key-value, local file store.
+- [`zero-hello-sqlite`](examples/zero-hello-sqlite): Hello Zero plus persistent `/notes` in one SQLite file.
 - [`zero-stream`](examples/zero-stream): Live host/cpu/status metrics streamed over WebSocket + cron.
 - [`zero-websocket`](examples/zero-websocket): Minimal WebSocket handler.
 - [`zero-todo-htmx`](examples/zero-todo-htmx): HTMX UI backed by AutoCRUD.
@@ -412,7 +411,7 @@ Build one-shot commands or long-running migrations without an HTTP server:
 ```zig
 pub fn main(init: std.process.Init) !void {
     const app = try zero.App.newCmd(allocator, init.io, init.environ_map);
-    try app.SubCommand("migrate", runMigration, .{ .description = "run migrations" });
+    try app.subCommand("migrate", runMigration, .{ .description = "run migrations" });
     try app.runCmd(init.minimal.args);
 }
 ```
@@ -421,7 +420,7 @@ See [CLI Mode](https://zerofmk.in/cli).
 
 ## Testing
 
-Handlers are plain functions over `*Context`, so they're trivial to unit test. The framework's own suite runs 130+ tests with coverage; the harness is documented in [Testing](https://zerofmk.in/testing):
+Handlers are plain functions over `*Context`, so they're trivial to unit test. The framework's own suite runs 230+ tests with coverage; the harness is documented in [Testing](https://zerofmk.in/testing):
 
 ```zig
 test "health responds ok" {
@@ -452,17 +451,17 @@ ENTRYPOINT ["/app"]
 
 | Branch            | Version               | Remarks            |
 | ----------------- | --------------------- | ------------------ |
-| **main**          | 0.5.4+ (experimental) | Zig 0.17.0         |
-| **v0.5.3**        | Stable (experimental) | Zig 0.16.0         |
-| **stable-0.15.2** | 0.15.2                | Legacy/Handwritten |
+| **main**          | 0.5.5-rc1             | Zig 0.17.0         |
+| **v0.5.3**        | Stable | Zig 0.16.0         |
+| **stable-0.15.2** | 0.0.3  | Legacy/Handwritten |
 
-For stable work prefer the `v0.5.3` tag; `main` tracks the 0.17 experimental baseline.
+For stable work prefer the `v0.5.3` tag; `main` tracks the 0.17 branch and experimental baseline.
 
 ## Project Structure
 
 ```
 src/                  framework source (App, Context, container, datasource, pubsub, …)
-examples/             26 runnable example apps
+examples/             35 runnable example apps
 configs/.env          per-environment configuration
 static/               embedded swagger UI + framework assets
 build.zig             build wiring (test / integration / validation / bench)

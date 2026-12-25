@@ -28,7 +28,7 @@ pub fn main(init: std.process.Init) !void {
 
     try app.run();
 
-    // Bail out if leak detected on load test
+    // Exit on a leak so load tests fail.
     if (gpa.detectLeaks() > 0) {
         std.process.exit(1);
     }
@@ -56,11 +56,10 @@ pub fn index(ctx: *Context) !void {
     ;
 }
 
-/// Ensure the `users` collection exists. MongoDB creates collections lazily on
-/// first write, but an explicit `create` makes the demo deterministic and lets
-/// startup surface connectivity/auth errors early. `create` on an existing
-/// collection replies with `ok:0`, which the wire client does not treat as a
-/// Zig error, so this is idempotent and safe to call every startup.
+/// Ensure the `users` collection exists. MongoDB creates collections lazily, but
+/// an explicit `create` makes the demo deterministic and exposes connectivity or
+/// auth errors at startup. `create` on an existing collection returns `ok:0`,
+/// which the wire client does not treat as an error, so startup is idempotent.
 fn ensureSchema(ctx: *Context) !void {
     const n = ctx.NoSQL orelse return;
 
@@ -74,7 +73,7 @@ fn ensureSchema(ctx: *Context) !void {
     ctx.allocator.free(r);
 }
 
-/// Escape `s` as a JSON string (doubles `"` and `\`).
+/// Return `s` as a quoted JSON string with `"` and `\` escaped.
 fn jsonString(alloc: std.mem.Allocator, s: []const u8) ![]u8 {
     var out = std.array_list.Managed(u8).init(alloc);
     try out.append('"');
@@ -88,8 +87,8 @@ fn jsonString(alloc: std.mem.Allocator, s: []const u8) ![]u8 {
     return try out.toOwnedSlice();
 }
 
-/// Pull the first document out of a `find` reply's `cursor.firstBatch`. Returns
-/// a freshly allocated JSON string, or `null` when the batch is empty / absent.
+/// Return the first document from a `find` reply's `cursor.firstBatch` as a
+/// newly allocated JSON string. Return `null` when the batch is empty or absent.
 /// Caller frees the returned slice.
 fn extractFirstDoc(alloc: std.mem.Allocator, json: []const u8) !?[]u8 {
     const parsed = try std.json.parseFromSlice(std.json.Value, alloc, json, .{});
@@ -274,9 +273,9 @@ fn notConfigured(ctx: *Context) void {
     ctx.response.json(.{ .message = "MONGODB_CONTACT_POINTS / MONGODB_DB not configured" }, .{}) catch {};
 }
 
-/// Map a MongoDB upstream failure to an explicit error response. The datasource
-/// records status/message on `ctx.NoSQL.lastError()`; surface it here whenever
-/// the backend recorded one. Returns `true` when handled (response written).
+/// Map an upstream MongoDB failure to an explicit error response. The datasource
+/// records status and message on `ctx.NoSQL.lastError()`; this function surfaces
+/// them when present. Return `true` when it writes a response.
 fn nosqlUpstreamError(ctx: *Context) bool {
     const detail = ctx.NoSQL.?.lastError() orelse return false;
     ctx.response.setStatus(switch (detail.status) {

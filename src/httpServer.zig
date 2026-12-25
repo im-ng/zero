@@ -44,7 +44,7 @@ fn configIntOr(comptime T: type, container: *root.container, key: []const u8, de
     return if (raw == 0) default else @as(T, @intCast(raw));
 }
 
-/// Read a millisecond config key, falling back to `default` when missing/zero/unparseable.
+/// Read a millisecond config key. On a missing or unparseable value, returns `default`.
 fn configMsOr(container: *root.container, key: []const u8, default: u32) u32 {
     const raw = container.config.getOrDefault(key, "");
     return std.fmt.parseInt(u32, raw, 10) catch default;
@@ -67,8 +67,8 @@ pub fn create(allocator: std.mem.Allocator, container: *root.container) !*server
     const request_timeout_ms: u32 = configMsOr(hzs.container, "ZERO_REQUEST_TIMEOUT_MS", default_request_timeout_ms);
     const request_timeout_s: u32 = if (request_timeout_ms == 0) 0 else @max(1, request_timeout_ms / 1000);
 
-    // Idle keep-alive timeout: close idle keep-alive connections so they don't
-    // accumulate. Default 60s.
+    // Idle keep-alive timeout: close idle keep-alive connections so they do not
+    // accumulate. Default is 60s.
     const keepalive_timeout_s: u32 = blk: {
         const v = hzs.container.config.getOrDefault("ZERO_KEEPALIVE_TIMEOUT_MS", "");
         const ms = std.fmt.parseInt(u32, v, 10) catch constants.DEFAULT_KEEPALIVE_TIMEOUT_MS;
@@ -79,14 +79,14 @@ pub fn create(allocator: std.mem.Allocator, container: *root.container) !*server
         .container = hzs.container,
     };
 
-    // Inbound bulkhead: cap concurrent requests (0 = unlimited). Override with
-    // INBOUND_MAX_CONCURRENT (e.g. 100). Rejected requests get a 503.
+    // Inbound bulkhead: cap concurrent requests; 0 means unlimited. Override
+    // with INBOUND_MAX_CONCURRENT (e.g. 100). Rejected requests get a 503.
     hzs.handler.in_flight = std.atomic.Value(u32).init(0);
     hzs.handler.max_concurrent = parseMaxConcurrent(hzs.container.config);
 
-    // --- Event-loop workers (I/O only: accept/parse/write) -------------------
-    // Scale to CPU cores. Your route/handler code does NOT run here; it runs on
-    // the separate `thread_pool` (see below). Override via ZERO_HTTP_WORKERS.
+    // Event-loop workers do I/O only: accept, parse and write. Scale to CPU
+    // cores. Route and handler code does not run here; it runs on the separate
+    // `thread_pool` below. Override with ZERO_HTTP_WORKERS.
     const workers_count: u16 = configIntOr(
         u16,
         hzs.container,
@@ -94,9 +94,8 @@ pub fn create(allocator: std.mem.Allocator, container: *root.container) !*server
         constants.DEFAULT_HTTP_WORKERS,
     );
 
-    // --- Max request body ----------------------------------------------------
-    // Hard ceiling; a body larger than this is rejected with 413 (BodyTooBig).
-    // Override via ZERO_HTTP_MAX_BODY_SIZE (bytes).
+    // Hard ceiling for request bodies. A larger body is rejected with 413
+    // (BodyTooBig). Override with ZERO_HTTP_MAX_BODY_SIZE (bytes).
     const max_body_size: usize = configIntOr(
         usize,
         hzs.container,
@@ -104,13 +103,14 @@ pub fn create(allocator: std.mem.Allocator, container: *root.container) !*server
         constants.DEFAULT_HTTP_MAX_BODY_SIZE_BYTES,
     );
 
-    // --- Body-buffer pool (per event-loop worker, eagerly allocated) ---------
-    // httpz pre-allocates `large_buffer_count` buffers of `large_buffer_size`
-    // PER worker. Resident = workers_count * large_buffer_count * large_buffer_size.
-    // Tie `large_buffer_size` to `max_body_size` so every accepted body fits a
-    // pooled buffer (no per-request arena fallback). Bodies larger than the
-    // pooled buffer still grow on the per-request arena and free at request end.
-    // Override via ZERO_HTTP_LARGE_BUFFER_SIZE / ZERO_HTTP_LARGE_BUFFER_COUNT.
+    // Body-buffer pool per event-loop worker, eagerly allocated. httpz
+    // pre-allocates `large_buffer_count` buffers of `large_buffer_size` per
+    // worker. Resident memory is workers_count * large_buffer_count *
+    // large_buffer_size bytes. Tie `large_buffer_size` to `max_body_size` so
+    // every accepted body fits a pooled buffer (no per-request arena fallback).
+    // Bodies larger than the pooled buffer grow on the per-request arena and
+    // free at request end. Override with ZERO_HTTP_LARGE_BUFFER_SIZE and
+    // ZERO_HTTP_LARGE_BUFFER_COUNT.
     const large_buffer_size: u32 = configIntOr(u32, hzs.container, "ZERO_HTTP_LARGE_BUFFER_SIZE", @as(
         u32,
         @intCast(max_body_size),
@@ -122,10 +122,9 @@ pub fn create(allocator: std.mem.Allocator, container: *root.container) !*server
         constants.DEFAULT_HTTP_LARGE_BUFFER_COUNT,
     );
 
-    // --- Handler thread pool (runs your route code) --------------------------
-    // Separate from the I/O event-loop workers above. Keep generous: handlers
-    // block on DB/Redis, so more threads hide that latency. Override via
-    // ZERO_HTTP_THREAD_POOL_COUNT.
+    // Handler thread pool: runs route code. Separate from the I/O workers above.
+    // Keep it generous: handlers block on DB or Redis calls, so more threads
+    // hide that latency. Override with ZERO_HTTP_THREAD_POOL_COUNT.
     const thread_pool_count: u16 = configIntOr(
         u16,
         hzs.container,
@@ -165,10 +164,8 @@ pub fn create(allocator: std.mem.Allocator, container: *root.container) !*server
 
     const corsMW = try hzs.http.middleware(cors_mw, corsConfig);
 
-    // initialize auth provider for the app
     hzs.provider = try hzs.loadAuthProviderConfig();
 
-    // prepare auth middleware based on provider
     const authMW = try hzs.http.middleware(auth_mw, .{
         .allocator = allocator,
         .container = hzs.container,
@@ -200,18 +197,17 @@ pub fn create(allocator: std.mem.Allocator, container: *root.container) !*server
         rlHeaderName = rlKey["header:".len..];
     }
 
-    // `getAsInt` returns 0 for a missing key (it never errors), so `catch` alone
-    // won't apply the default. Treat 0 as "use default".
+    // `getAsInt` returns 0 for a missing key and does not fail, so treat 0 as
+    // "use default".
     const rlMaxRaw = hzs.container.config.getAsInt("RATE_LIMIT_MAX") catch 0;
     const rlMax: u64 = if (rlMaxRaw == 0) constants.DEFAULT_RATE_LIMIT_MAX else rlMaxRaw;
 
     const rlWindowRaw = hzs.container.config.getAsInt("RATE_LIMIT_WINDOW") catch 0;
     const rlWindowS: i64 = if (rlWindowRaw == 0) constants.DEFAULT_RATE_LIMIT_WINDOW_MS / 1000 else rlWindowRaw;
 
-    // `RATE_LIMIT_TRUSTED_PROXIES` lets header-keyed rate limiting trust a known set
-    // of proxy IPs (so clients can't spoof `X-Forwarded-For`). Parsed into a
-    // bootstrap-allocated slice and handed to the limiter; ignored (empty) otherwise
-    // so header spoofing can't dodge the limit
+    // `RATE_LIMIT_TRUSTED_PROXIES` lists proxy IPs that header-keyed rate
+    // limiting trusts, so clients cannot spoof `X-Forwarded-For`. Parsed into a
+    // bootstrap-allocated slice for the limiter. An empty list trusts no proxy.
     var rlTrustedProxies: []const []const u8 = &[0][]const u8{};
     const tp_raw = hzs.container.config.get("RATE_LIMIT_TRUSTED_PROXIES");
     if (std.mem.eql(u8, tp_raw, "") != false) {
@@ -226,9 +222,9 @@ pub fn create(allocator: std.mem.Allocator, container: *root.container) !*server
         rlTrustedProxies = try list.toOwnedSlice(hzs.container.bootstrap);
     }
 
-    // `RATE_LIMIT_STORE` selects the counter backend. `redis` enforces a single
-    // limit across replicas via a shared Redis key; falls back to the in-process
-    // limiter if Redis is not configured.
+    // `RATE_LIMIT_STORE` selects the counter backend. `redis` enforces one limit
+    // across replicas through a shared Redis key. Without Redis configured, the
+    // limiter falls back to in-process memory.
     const rlStoreRaw = hzs.container.config.getOrDefault("RATE_LIMIT_STORE", "memory");
     const rlStoreWanted: rateLimiter_mw.Store = if (std.mem.eql(u8, rlStoreRaw, "redis")) .redis else .memory;
     var rlRedis: ?rediz.Client = null;
@@ -256,9 +252,9 @@ pub fn create(allocator: std.mem.Allocator, container: *root.container) !*server
     });
 
     hzs.router = try hzs.http.router(.{
-        // tracz runs first so every response carries a correlation id, even when
-        // a later middleware rejects the request. Error handlers must never have
-        // to unwrap a header that a rejected request never received.
+        // tracz runs first so every response carries a correlation id, even
+        // when a later middleware rejects the request. Error handlers must
+        // never unwrap a header that a rejected request never received.
         .middlewares = &.{
             traczMW,
             rateLimitMW,
@@ -271,7 +267,6 @@ pub fn create(allocator: std.mem.Allocator, container: *root.container) !*server
 
     if (hzs.provider) |p| {
         container.authProvider = p;
-        // hzs.registerRefresherThread(p);
     }
 
     return hzs;
@@ -367,16 +362,16 @@ fn loadAuthProviderConfig(self: *Self) anyerror!?*authProvider {
             var encodedKeys = std.mem.splitAny(u8, keyConfig, ",");
 
             while (encodedKeys.next()) |key| {
-                // Skip empty/whitespace-only tokens; a stray comma must not decode
-                // to garbage.
+                // Skip empty or whitespace-only tokens so a stray comma does not
+                // decode to garbage.
                 const trimmed = std.mem.trim(u8, key, " \t\r\n");
                 if (trimmed.len == 0) continue;
 
                 const codecs = std.base64.standard;
                 // Decode into an exact-length buffer so there is no trailing
-                // uninitialized memory. The old code allocated 1024 bytes and split
-                // the whole slab, so the decoded password was compared against
-                // ~1000 bytes of garbage and never matched
+                // uninitialized memory. The old code allocated 1024 bytes and
+                // split the whole slab, so the decoded password was compared
+                // against about 1000 bytes of garbage and never matched.
                 // `calcSizeForSlice` validates the input up front.
                 const dec_len = codecs.Decoder.calcSizeForSlice(trimmed) catch continue;
                 const payload = try self.container.bootstrap.alloc(u8, dec_len);
@@ -385,8 +380,9 @@ fn loadAuthProviderConfig(self: *Self) anyerror!?*authProvider {
                     continue;
                 };
 
-                // Split on the first ':' only, preserving ':' inside the password.
-                // The slices borrow `payload`, which outlives the provider.
+                // Split on the first ':' only, preserving ':' inside the
+                // password. The slices borrow `payload`, which outlives the
+                // provider.
                 const sep = std.mem.indexOfScalar(u8, payload, ':') orelse {
                     self.container.bootstrap.free(payload);
                     continue;
@@ -411,8 +407,8 @@ fn loadAuthProviderConfig(self: *Self) anyerror!?*authProvider {
     }
 }
 
-/// Reads `INBOUND_MAX_CONCURRENT` from config. When unset/unparsable, apply a
-/// sane default (1024); an explicit `0` opts out (unlimited).
+/// Reads `INBOUND_MAX_CONCURRENT` from config. When unset or unparsable, returns
+/// the default (1024); an explicit `0` opts out (unlimited).
 fn parseMaxConcurrent(config: *root.config) u32 {
     const raw = config.getOrDefault("INBOUND_MAX_CONCURRENT", "");
     if (raw.len == 0) {
@@ -430,8 +426,6 @@ fn registerRefresherThread(self: *Self, provider: *authProvider) !void {
                 return;
             };
         },
-        else => {
-            // do nothing
-        },
+        else => {},
     }
 }

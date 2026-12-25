@@ -12,10 +12,10 @@ pub const Message = struct {
     payload: []const u8,
 };
 
-/// AWS SQS pub/sub backend over the JSON 1.1 protocol (SigV4 header-signed).
-/// `publish` sends `SendMessage`
-/// `subscribe` spawns a long-polling receiver thread that dispatches
-/// each message to the registered hook (with retry/DLQ via the shared `dispatch.runHook`).
+/// AWS SQS pub/sub backend over the JSON 1.1 protocol with SigV4 header signing.
+/// `publish` sends `SendMessage`.
+/// `subscribe` spawns a long-polling receiver thread that dispatches each message
+/// to the registered hook, with retry and DLQ via the shared `dispatch.runHook`.
 pub const SQS = struct {
     allocator: std.mem.Allocator,
     container: ?*root.container = null,
@@ -25,7 +25,7 @@ pub const SQS = struct {
     queue_url: []const u8,
     subscribers: std.array_list.Managed(Subscriber),
     running: std.atomic.Value(bool),
-    // Consumer thread handle; null until `subscribe` spawns it
+    // Consumer thread handle. Null until `subscribe` spawns it.
     thread: ?std.Thread = null,
 
     const Subscriber = struct {
@@ -33,8 +33,8 @@ pub const SQS = struct {
         hook: *const fn (*root.Context) anyerror!void,
     };
 
-    /// Explicit builder (used by tests and `create`). `container` stays null
-    /// here; `subscribe` requires a live container for the polling loop.
+    /// Explicit builder for tests and `create`. `container` stays null here;
+    /// `subscribe` needs a live container for the polling loop.
     pub fn init(
         allocator: std.mem.Allocator,
         opts: struct {
@@ -77,8 +77,7 @@ pub const SQS = struct {
     }
 
     pub fn deinit(self: *SQS) void {
-        // Stop the polling loop and join its thread before freeing any state it
-        // touches
+        // Stop the polling loop and join its thread before freeing state it touches.
         self.running.store(false, .release);
         if (self.thread) |t| {
             t.join();
@@ -103,10 +102,10 @@ pub const SQS = struct {
     ) !struct { authorization: []const u8, amz_date: []const u8, content_sha256: []const u8 } {
         const amz_date = try sigv4.amzDate(allocator);
         const payload_hash = sigv4.sha256Hex(body);
-        // `payload_hash` is a stack `[64]u8`; returning `&payload_hash` would be a
-        // dangling pointer once this function returns, and it is read later as the
-        // `x-amz-content-sha256` header. Dupe it into `allocator` (the request
-        // arena) so the header stays valid
+        // `payload_hash` is a stack `[64]u8`. Returning `&payload_hash` would
+        // dangle after this function returns, and it is read later as the
+        // `x-amz-content-sha256` header. Duplicate it into `allocator` (the request
+        // arena) so the header stays valid.
         const content_sha256 = try allocator.dupe(u8, &payload_hash);
         const host = try sigv4.hostOf(allocator, self.queue_url);
         const signed = [_]sigv4.Header{
@@ -137,9 +136,9 @@ pub const SQS = struct {
         defer arena.deinit();
         const a = arena.allocator();
 
-        // Build the JSON body via std.json so the payload is properly escaped
-        // (a quote/backslash/newline in `payload` would otherwise corrupt the JSON
-        // request,
+        // Build the JSON body with std.json so the payload is escaped correctly.
+        // An unescaped quote, backslash, or newline in `payload` would corrupt the
+        // JSON request.
         var obj = std.json.ObjectMap.empty;
         try obj.put(a, "QueueUrl", std.json.Value{ .string = self.queue_url });
         try obj.put(a, "MessageBody", std.json.Value{ .string = payload });
@@ -207,9 +206,9 @@ pub const SQS = struct {
         defer sb.deinit();
         const raw = try a.dupe(u8, sb.string());
 
-        // AWS SQS JSON protocol (application/x-amz-json-1.0) returns JSON; the
-        // legacy fake-server tests still emit XML. Parse JSON when the body does
-        // not start with '<', otherwise fall back to the XML parser
+        // The AWS SQS JSON protocol (application/x-amz-json-1.0) returns JSON.
+        // The legacy fake-server tests still emit XML. Parse JSON when the body
+        // does not start with '<'; otherwise use the XML parser.
         if (raw.len > 0 and raw[0] == '<') {
             var it = std.mem.splitScalar(u8, raw, '<');
             while (it.next()) |seg| {
@@ -220,8 +219,8 @@ pub const SQS = struct {
                 for (self.subscribers.items) |sub| {
                     var m = Message{ .context = undefined, .subject = sub.topic, .payload = msg_body };
                     const union_msg: root.pubsubInterface.Message = .{ .sqs = &m };
-                    // Only delete once every subscriber hook has handled the message.
-                    // On failure we leave it so SQS redelivers / applies its native
+                    // Delete the message only after every subscriber hook handles it.
+                    // On failure, leave it so SQS redelivers it or applies its native
                     // redrive policy instead of dropping it.
                     if (dispatch.runHook(self.container.?, sub.hook, union_msg) == .handled) {
                         self.delete(receipt) catch {};
@@ -292,7 +291,7 @@ fn between(haystack: []const u8, start: []const u8, end: []const u8) ?[]const u8
     return haystack[from .. from + e];
 }
 
-/// Read a string field from a parsed JSON object, trying both the lowercase
+/// Reads a string field from a parsed JSON object. Tries both the lowercase
 /// (`receiptHandle`) and capitalized (`ReceiptHandle`) AWS JSON-protocol spellings.
 fn sqsJsonField(obj: std.json.ObjectMap, lower: []const u8, upper: []const u8) ?[]const u8 {
     if (obj.get(lower)) |v| {

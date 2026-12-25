@@ -40,15 +40,15 @@ pub fn main(init: std.process.Init) !void {
 
     try app.get("/json", jsonResponse);
 
-    // RBAC-protected endpoints demonstrating the endpoint-rule format.
-    //   GET  /api/resource -> requires the USER role
-    //   POST /api/resource -> requires the ADMIN role
-    // Roles come from the `role` claim of an authenticated request (OAuth/JWT).
+    // RBAC-protected endpoints in endpoint-rule format.
+    //   GET  /api/resource requires the USER role.
+    //   POST /api/resource requires the ADMIN role.
+    // Roles come from the `role` claim of an authenticated (OAuth/JWT) request.
     try app.get("/api/resource", getResource);
     try app.post("/api/resource", postResource);
 
     // Load RBAC rules from the RBAC_CONFIG env var (endpoint-rule JSON only).
-    // A no-op when RBAC_CONFIG is empty, so the rest of the app stays public.
+    // This is a no-op when RBAC_CONFIG is empty, so the other routes stay public.
     try app.rbacFromEnv();
 
     try app.run();
@@ -67,54 +67,16 @@ fn jsonResponse(ctx: *Context) !void {
 }
 
 pub fn basicResponse(ctx: *Context) !void {
-    // retrieve the claims
-    const claims = try ctx.getUsername();
-    try ctx.json(claims.?);
+    const username = (try ctx.getUsername()) orelse "";
+    try ctx.json(username);
 }
 
 pub fn apiKeyResponse(ctx: *Context) !void {
-    // retrieve the claims
     const claims = try ctx.getAuthKey();
     try ctx.json(.{ .key = claims, .msg = "all good!" });
 }
 
 pub fn oauthResponse(ctx: *Context) !void {
-    // retrieve the claims
     const claims = try ctx.getAuthClaims();
     try ctx.json(claims);
 }
-
-// pub fn keysResponse(ctx: *Context) !void {
-//     const service: ?*Client = ctx.getService("zero-jwks-service");
-//     if (service == null) {
-//         ctx.err("zero jwks service is not available");
-//     }
-//     const http = service.?;
-
-//     var req = try http.client.allocRequest(ctx.allocator, http.url.?);
-//     defer req.deinit();
-
-//     req.method = std.http.Method.GET;
-
-//     var res = try req.getResponse(.{});
-
-//     switch (res.status) { //expand more
-//         404 => {
-//             return ClientError.EntityNotFound;
-//         },
-//         500...600 => {
-//             return ClientError.ServiceNotReachable;
-//         },
-//         else => {
-//             // do nothing
-//         },
-//     }
-
-//     const parsed = try res.json(publicKeys, ctx.allocator,.{});
-//     defer parsed.deinit();
-
-//     ctx.info("oatuh keys refreshed");
-
-//     ctx.response.setStatus(.ok);
-//     try ctx.response.json(parsed.value,.{});
-// }

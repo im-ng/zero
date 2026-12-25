@@ -3,15 +3,15 @@ const root = @import("zero.zig");
 const zul = @import("zul");
 
 /// HashiCorp Vault secret injection for `zero`.
-/// When `VAULT_ADDR` is set, `load` authenticates (via `VAULT_TOKEN`, or an
-/// AppRole login with `VAULT_ROLE_ID` + `VAULT_SECRET_ID`) and fetches every
-/// comma-separated `VAULT_SECRETS_PATH`, merging the returned key/value pairs
-/// into the process environment. Subsequent datasource wiring (`DB_*`, `REDIS_*`,
-///...) then reads credentials that never lived in a file or image. Secret
-/// values are never logged.
-/// KV v2 nests secrets under `mount/data/path`; KV v1 under `mount/path`. The
-/// `vault kv` CLI inserts the `data/` segment automatically, so we accept either
-/// form: a `404` on the given path is retried once with `data/` inserted.
+/// When `VAULT_ADDR` is set, `load` authenticates with `VAULT_TOKEN` or an
+/// AppRole login (`VAULT_ROLE_ID` + `VAULT_SECRET_ID`). It fetches each
+/// comma-separated `VAULT_SECRETS_PATH` and merges the returned key/value pairs
+/// into the process environment. Datasource wiring (`DB_*`, `REDIS_*`, ...)
+/// then reads credentials that never lived in a file or image. Secret values
+/// are never logged.
+/// KV v2 nests secrets under `mount/data/path`; KV v1 uses `mount/path`. The
+/// `vault kv` CLI inserts the `data/` segment automatically, so this accepts
+/// either form: it retries a `404` on the given path once with `data/` inserted.
 pub fn load(allocator: std.mem.Allocator, io: std.Io, config: *root.config, log: *root.logger) !void {
     var addr = std.mem.trim(u8, config.getOrDefault("VAULT_ADDR", ""), " \t\r\n");
     if (addr.len > 0 and std.mem.endsWith(u8, addr, "/")) {
@@ -110,8 +110,8 @@ fn appRoleLogin(allocator: std.mem.Allocator, io: std.Io, addr: []const u8, role
 
 fn fetchAndMerge(allocator: std.mem.Allocator, io: std.Io, config: *root.config, log: *root.logger, addr: []const u8, token: []const u8, path: []const u8) !void {
     fetchOne(allocator, io, config, log, addr, token, path) catch |err| {
-        // KV v2 convenience: if the literal path 404s, retry once with the
-        // `data/` segment inserted (matching `vault kv` CLI behaviour).
+        // KV v2 convenience: if the literal path returns 404, retry once with
+        // the `data/` segment inserted (matching the `vault kv` CLI).
         if (err == error.VaultNotFound and std.mem.indexOf(u8, path, "data/") == null) {
             const v2 = try insertDataSegment(allocator, path);
             defer allocator.free(v2);
@@ -124,7 +124,8 @@ fn fetchAndMerge(allocator: std.mem.Allocator, io: std.Io, config: *root.config,
     };
 }
 
-/// `mount/zero/db` -> `mount/data/zero/db` (insert `data/` after the first `/`).
+/// Maps `mount/zero/db` to `mount/data/zero/db`: inserts `data/` after the
+/// first `/`.
 fn insertDataSegment(allocator: std.mem.Allocator, path: []const u8) ![]u8 {
     const idx = std.mem.indexOfScalar(u8, path, '/') orelse return allocator.dupe(u8, path);
     return std.fmt.allocPrint(allocator, "{s}data/{s}", .{ path[0 .. idx + 1], path[idx + 1 ..] });
@@ -146,8 +147,8 @@ fn fetchOne(allocator: std.mem.Allocator, io: std.Io, config: *root.config, log:
     defer sb.deinit();
 
     if (res.status == 404) {
-        // Let the caller retry with the KV v2 `data/` segment, or surface as a
-        // miss if the path already contained one.
+        // Let the caller retry with the KV v2 `data/` segment, or surface a miss
+        // if the path already contained one.
         return error.VaultNotFound;
     }
     if (res.status != 200) {
@@ -197,8 +198,8 @@ fn fetchOne(allocator: std.mem.Allocator, io: std.Io, config: *root.config, log:
     log.debug(merged);
 }
 
-/// KV v2 nests secrets under `data.data`; KV v1 uses `data` directly. Return the
-/// object that actually holds the secret key/value pairs.
+/// KV v2 nests secrets under `data.data`; KV v1 uses `data` directly. Returns
+/// the object that holds the secret key/value pairs.
 fn extractSecretObject(root_v: std.json.Value) ?std.json.Value {
     const data = root_v.object.get("data") orelse return null;
     if (data != .object) return null;

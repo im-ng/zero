@@ -5,8 +5,8 @@ app:
   name: zero-basic
   version: "1.0.0"
   logLevel: INFO
-  logFormat: text            # text | json
-  authMode: ""               # "" | Basic | APIKey | OAuth
+  logFormat: text            # Values: text or json.
+  authMode: ""               # Values: "" (none), Basic, APIKey, or OAuth.
   healthPath: /.well-known/health
   metricsPath: /metrics
   port: 8080
@@ -24,20 +24,20 @@ strategy:
   maxSurge: 1
   maxUnavailable: 0
 
-# -- Plain env vars (highest precedence; override embedded configMap values)
+# -- Plain env vars. These have the highest precedence and override ConfigMap values.
 # env:
 #   APP_NAME: zero-basic
 #   APP_VERSION: "1.0.0"
 #   LOG_LEVEL: INFO
 #   LOG_FORMAT: text
 
-# -- Individual secret-referenced env vars (e.g. DB / S3 / service credentials)
+# -- Secret-referenced env vars (for example, DB, S3, or service credentials)
 secretEnv:
   - name: DB_PASSWORD
     secretName: zero-basic-secret
     key: DB_PASSWORD
  
-# -- Embedded ConfigMap auto-loaded as envFrom (named "zero-basic-cm")
+# -- Embedded ConfigMap. The chart loads it as envFrom with the name "zero-basic-cm".
 configMap:
   enabled: true
   data:
@@ -48,13 +48,13 @@ configMap:
     HTTP_PORT: '8080'
     ZERO_REQUEST_TIMEOUT_MS: '30000'
     INBOUND_MAX_CONCURRENT: '0'
-    ZERO_HTTP_LARGE_BUFFER_SIZE: '1048576'    # 1 MiB
+    ZERO_HTTP_LARGE_BUFFER_SIZE: '1048576'    # 1 MiB.
     ZERO_HTTP_LARGE_BUFFER_COUNT: '8'
-    # --- Inbound rate limiting (fixed-window) ---
+    # --- Inbound rate limiting (fixed window) ---
     # RATE_LIMIT_ENABLE: 'false'
     # RATE_LIMIT_MAX: '100'
     # RATE_LIMIT_WINDOW: '1m'
-    # RATE_LIMIT_KEY: 'ip'                      # ip | header:<name>
+    # RATE_LIMIT_KEY: 'ip'                      # Values: ip or header:<name>.
     # --- SQL datasource ---
     DB_HOST: 'postgres-service'
     DB_PORT: '5432'
@@ -63,7 +63,7 @@ configMap:
     DB_DIALECT: 'postgres'
     # DB_SSL_MODE: 'require'
     # SQL_CIRCUIT_BREAKER_ENABLE: 'true'
-    # --- Required config keys (comma-separated; framework fails fast if missing) ---
+    # --- Required config keys. Use commas. The framework fails fast when a key is missing. ---
     REQUIRED_CONFIG_KEYS: 'DB_HOST,HTTP_PORT'
 
 # -- Embedded Secret auto-loaded as envFrom (named "zero-basic-secret")
@@ -73,7 +73,7 @@ secret:
   stringData:
     DB_PASSWORD: password
 
-# -- Resource sizing for zero 0.16 steady-state RSS (~16-65MiB)
+# -- Resource sizing for zero 0.16. The steady-state RSS is about 16-65 MiB.
 resources:
   requests:
     cpu: 100m
@@ -82,7 +82,7 @@ resources:
     cpu: 200m
     memory: 128Mi
 
-# -- Persist SQLite / file-store data
+# -- Persist SQLite and file-store data.
 volumeMounts:
   - name: zero-data
     mountPath: /app/data
@@ -113,7 +113,7 @@ serviceMonitor:
     app: zero-basic
     team: zero
 
-# -- Prometheus alert rules (standalone Prometheus, rule ConfigMap form)
+# -- Prometheus alert rules for standalone Prometheus (ConfigMap rule form).
 alerts:
   enabled: true
   namespace: monitoring

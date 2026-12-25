@@ -1,13 +1,12 @@
 const std = @import("std");
 const root = @import("../zero.zig");
 
-/// AWS Signature Version 4 (pure, unit-testable, header + query variants).
-/// Shared by every AWS-backed client (S3 / Supabase Storage, SQS) so the
-/// signing core lives in exactly one place. Mirrors the algorithm in
-/// `filestore/s3.zig` (which now delegates here) and the AWS "GET vanilla"
-/// test vector.
-/// Lowercase big-endian hex encoding of a byte slice into a caller-owned buffer.
-/// Precondition: at most 32 input bytes, otherwise the 64-byte output overflows.
+/// AWS Signature Version 4 (pure, unit-testable, header and query variants).
+/// Shared by every AWS-backed client (S3 / Supabase Storage, SQS), so the
+/// signing core lives in one place. Mirrors the algorithm in
+/// `filestore/s3.zig` (which delegates here) and the AWS "GET vanilla" test vector.
+/// Writes lowercase big-endian hex of `bytes` into caller-owned `out`.
+/// Precondition: `bytes.len` <= 32, or the 64-byte output overflows.
 pub fn toHexLower(out: *[64]u8, bytes: []const u8) void {
     std.debug.assert(bytes.len <= 32);
     const set = "0123456789abcdef";
@@ -32,9 +31,9 @@ pub fn sha256Hex(data: []const u8) [64]u8 {
     return hex;
 }
 
-/// Derives the per-request signing key through the four SigV4 HMAC stages.
-/// The "AWS4" prefix is part of the secret, so an allocation failure must
-/// propagate: falling back to a wrong key would silently sign invalid requests.
+/// Derives the per-request signing key with the four SigV4 HMAC stages.
+/// The "AWS4" prefix is part of the secret, so allocation failure must propagate.
+/// A fallback to a wrong key would sign invalid requests without an error.
 pub fn signingKey(
     allocator: std.mem.Allocator,
     secret: []const u8,
@@ -80,10 +79,9 @@ pub fn signedHeadersString(allocator: std.mem.Allocator, signed: []const Header)
     return buf.toOwnedSlice();
 }
 
-/// Computes the SigV4 `Authorization` header value. Pure: no I/O, no clock.
-/// `signed` must be sorted ascending by header name and include every header
-/// that participates in the signature (e.g. `host`, `x-amz-date`,
-/// `x-amz-content-sha256`).
+/// Computes the SigV4 `Authorization` header value. Pure: no I/O and no clock.
+/// `signed` must be sorted by header name in ascending order and include every
+/// signed header (e.g. `host`, `x-amz-date`, `x-amz-content-sha256`).
 pub fn signAuthorization(
     allocator: std.mem.Allocator,
     method: []const u8,
@@ -130,7 +128,7 @@ pub fn signAuthorization(
     , .{ access_key, scope, sh, sig_hex });
 }
 
-/// Current UTC time in AWS `YYYYMMDDTHHMMSSZ` form.
+/// Returns the current UTC time in AWS `YYYYMMDDTHHMMSSZ` form.
 pub fn amzDate(allocator: std.mem.Allocator) ![]const u8 {
     const epoch_seconds: u64 = @intCast(@divFloor(root.utils.nowReal().nanoseconds, 1_000_000_000));
     const es = std.time.epoch.EpochSeconds{ .secs = epoch_seconds };
@@ -149,7 +147,7 @@ pub fn amzDate(allocator: std.mem.Allocator) ![]const u8 {
     });
 }
 
-/// Extracts the host (no scheme, no path) from an endpoint URL.
+/// Extracts the host from an endpoint URL, with no scheme and no path.
 pub fn hostOf(allocator: std.mem.Allocator, endpoint: []const u8) ![]const u8 {
     const rest = if (std.mem.indexOf(u8, endpoint, "://")) |idx|
         endpoint[idx + "://".len ..]
@@ -159,7 +157,7 @@ pub fn hostOf(allocator: std.mem.Allocator, endpoint: []const u8) ![]const u8 {
     return try allocator.dupe(u8, host);
 }
 
-/// URI-encodes a key for use in a URL path, preserving `/` and the unreserved set.
+/// URI-encodes `path` for a URL path. Preserves `/` and the unreserved set.
 pub fn encodePath(allocator: std.mem.Allocator, path: []const u8) ![]const u8 {
     var out = std.array_list.Managed(u8).init(allocator);
     errdefer out.deinit();
@@ -181,8 +179,6 @@ pub fn encodePath(allocator: std.mem.Allocator, path: []const u8) ![]const u8 {
     return out.toOwnedSlice();
 }
 
-// ===================== Tests =====================
-
 test "sigv4: hmac-sha256 (RFC 4231 case 2)" {
     const key = @as([20]u8, @splat(0x0b));
     const data = "Hi There";
@@ -201,9 +197,8 @@ test "sigv4: sha256Hex(empty) matches the well-known empty digest" {
 }
 
 test "sigv4: signAuthorization matches AWS S3 GET Object vector" {
-    // Authoritative, fully-worked example from the AWS SigV4 docs
-    // ("Example: GET Object"): canonical-request hash
-    // 7344ae5b..., signature f0e8bdb8....
+    // Authoritative example from the AWS SigV4 docs ("Example: GET Object").
+    // Canonical-request hash is 7344ae5b...; signature is f0e8bdb8....
     const empty = sha256Hex("");
     const signed = [_]Header{
         .{ .name = "host", .value = "examplebucket.s3.amazonaws.com" },
@@ -234,8 +229,8 @@ test "sigv4: signAuthorization matches AWS S3 GET Object vector" {
 }
 
 test "sigv4: signingKey matches AWS get-vanilla derived key" {
-    // AWS SigV4 test-suite "get-vanilla" credentials. The derived key is the
-    // fixed point that every later signature stage builds on.
+    // AWS SigV4 test-suite "get-vanilla" credentials. Every later signature
+    // stage builds on this derived key.
     const key = try signingKey(
         std.testing.allocator,
         "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
@@ -252,7 +247,7 @@ test "sigv4: signingKey matches AWS get-vanilla derived key" {
 }
 
 test "sigv4: signingKey with an empty secret matches the direct HMAC chain" {
-    // With an empty secret the "AWS4" allocation is exactly 4 bytes, so the old
+    // With an empty secret the "AWS4" allocation is exactly 4 bytes. The old
     // len>4 free heuristic leaked it; std.testing.allocator catches that leak.
     const key = try signingKey(std.testing.allocator, "", "20150830", "us-east-1", "service");
     var k = hmacSha256("AWS4", "20150830");
@@ -275,7 +270,7 @@ test "sigv4: toHexLower encodes a known 32-byte hash" {
 
 test "sigv4: signAuthorization matches AWS SigV4 get-vanilla vector" {
     // Authoritative test-suite vector: GET / on example.amazonaws.com for
-    // service "service"; the published signature starts with 5fa00fa3.
+    // service "service". The published signature starts with 5fa00fa3.
     const empty = sha256Hex("");
     const signed = [_]Header{
         .{ .name = "host", .value = "example.amazonaws.com" },

@@ -51,9 +51,9 @@ pub fn execute(self: *const authz, req: *httpz.Request, res: *httpz.Response, ex
                     return;
                 }
 
-                // Build a transient Context only when a KV store is configured,
-                // so Basic credentials can be augmented from KV (e.g. Redis)
-                // without paying for it on deployments that don't use KV auth.
+                // Build a transient Context only when a KV store exists, so
+                // Basic credentials can also come from KV (for example Redis)
+                // without paying for it when KV auth is unused.
                 var kv_ctx: ?Context = if (self.container.?.defaultKV != null)
                     Context.init(req.arena, self.container.?, req, res) catch null
                 else
@@ -62,9 +62,9 @@ pub fn execute(self: *const authz, req: *httpz.Request, res: *httpz.Response, ex
                 const kv_ctx_ptr: ?*root.Context = if (kv_ctx) |*c| c else null;
 
                 // Any validation failure is an authentication failure: deny and
-                // stop. A missing `InvalidAuthKeyHeader` special case here let an
-                // unknown error (`InvalidCredentials`, a bad base64 header) fall
-                // through to the next middleware and bypass auth entirely.
+                // stop. A missing `InvalidAuthKeyHeader` special case here let
+                // other errors (such as `InvalidCredentials` from a bad base64
+                // header) reach the next middleware and bypass auth.
                 provider.validateBasicAuth(req.arena, header.?, kv_ctx_ptr) catch {
                     self.deny(res, req.arena, "authentication failed");
                     return;
@@ -80,8 +80,8 @@ pub fn execute(self: *const authz, req: *httpz.Request, res: *httpz.Response, ex
                     return;
                 }
 
-                // Transient Context for KV-augmented API-key lookups (only when a
-                // KV store is configured), mirroring the Basic arm above.
+                // Transient Context for KV-augmented API-key lookups, only when
+                // a KV store exists. Mirrors the Basic arm above.
                 var kv_ctx: ?Context = if (self.container.?.defaultKV != null)
                     Context.init(req.arena, self.container.?, req, res) catch null
                 else
@@ -89,7 +89,7 @@ pub fn execute(self: *const authz, req: *httpz.Request, res: *httpz.Response, ex
                 defer if (kv_ctx) |*c| req.arena.destroy(c);
                 const kv_ctx_ptr: ?*root.Context = if (kv_ctx) |*c| c else null;
 
-                // Same as Basic: any validation error denies. A missing
+                // As in Basic, any validation error denies. A missing
                 // `InvalidAuthAPIHeader` special case let other errors fall
                 // through and bypass auth.
                 provider.validateAPIKeyAuth(req.arena, header.?, kv_ctx_ptr) catch {
@@ -107,9 +107,9 @@ pub fn execute(self: *const authz, req: *httpz.Request, res: *httpz.Response, ex
                     return;
                 }
 
-                // Any validation failure — bad header, unverifiable signature,
-                // or bad claims — denies. Previously only two specific errors
-                // were caught and everything else reached the next middleware.
+                // Any validation failure denies: a bad header, an unverifiable
+                // signature, or bad claims. Previously only two specific errors
+                // were caught, and all others reached the next middleware.
                 provider.validateOAuthToken(req.arena, header.?) catch {
                     self.deny(res, req.arena, "invalid or unverified token");
                     return;
@@ -125,8 +125,8 @@ pub fn execute(self: *const authz, req: *httpz.Request, res: *httpz.Response, ex
     return executor.next();
 }
 
-/// Log a denial and set 401. Centralizes the repeated "header/claims invalid"
-/// branches so each auth mode stays a thin switch arm.
+/// Logs a denial and sets 401. This centralizes the repeated invalid-header and
+/// invalid-claims branches, so each auth mode stays a thin switch arm.
 fn deny(self: *const authz, res: *httpz.Response, arena: std.mem.Allocator, comptime msg: []const u8) void {
     const buffer = utils.combine(arena, msg, .{}) catch "auth denied";
     self.container.?.log.Info(arena, buffer);
@@ -154,8 +154,8 @@ fn isWellKnownPath(_: *const authz, req: *httpz.Request) bool {
     return false;
 }
 
-/// Minimal container with a real logger so the authz middleware's logging
-/// paths (which dereference `self.container.?.log`) work in isolation.
+/// Minimal container with a real logger. The authz middleware's logging paths
+/// dereference `self.container.?.log`, so this supports isolated tests.
 fn testContainer(allocator: std.mem.Allocator) !root.container {
     const log = try root.logger.create(allocator);
     return root.container{
@@ -164,15 +164,13 @@ fn testContainer(allocator: std.mem.Allocator) !root.container {
     };
 }
 
-/// Records whether the next middleware in the chain was invoked.
+/// Records whether it invoked the next middleware in the chain.
 const MockExecutor = struct {
     next_called: *bool,
     pub fn next(self: MockExecutor) !void {
         self.next_called.* = true;
     }
 };
-
-// ===================== Tests =====================
 
 test "well-known path constants are correct" {
     try std.testing.expectEqualStrings("/.well-known/health", constants.HEALTH_PATH);
@@ -307,8 +305,8 @@ test "authz blocks request when basic credentials are wrong" {
     var next_called = false;
     try az.execute(ht.req, ht.res, MockExecutor{ .next_called = &next_called });
 
-    // The wrong password returns `InvalidCredentials`, which must deny — not fall
-    // through to the next middleware (the pre-fix auth bypass).
+    // The wrong password returns `InvalidCredentials`, which must deny. It must
+    // not reach the next middleware (the pre-fix auth bypass).
     try std.testing.expect(next_called == false);
     try std.testing.expect(ht.res.status == @backingInt(std.http.Status.unauthorized));
 }

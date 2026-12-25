@@ -4,11 +4,10 @@ const zul = root.zul;
 const utils = root.utils;
 const base64 = std.base64;
 
-/// ArangoDB multi-model (document) backend over its HTTP API via `zul`.
-/// Holds a persistent `zul.http.Client`, the base URL, the target database, and
-/// an optional Basic-auth header. All four `NoSQL` operations run AQL through
-/// the `/_api/cursor` endpoint (INSERT/REMOVE/RETURN), which keeps the
-/// statement-based `NoSQL` contract uniform across backends.
+/// ArangoDB (document) backend over its HTTP API via `zul`. It holds a
+/// persistent `zul.http.Client`, base URL, database, and optional Basic-auth
+/// header. All four `NoSQL` operations run AQL through `/_api/cursor`
+/// (INSERT/REMOVE/RETURN), so the statement-based contract stays uniform.
 pub const ArangoDB = struct {
     allocator: std.mem.Allocator,
     client: zul.http.Client,
@@ -16,9 +15,9 @@ pub const ArangoDB = struct {
     db: []const u8,
     auth_header: ?[]const u8,
 
-    // Last upstream failure, surfaced thread-safely via `lastError()`. Mirrors
-    // the other datasource clients: HTTP status + `ErrorKind` stored atomically
-    // (no shared heap buffer) so the health probe reads them without a lock.
+    // Last upstream failure for `lastError()`. It mirrors the other datasource
+    // clients: HTTP status and `ErrorKind` are stored atomically with no shared
+    // heap buffer, so the health probe reads without a lock.
     last_status: std.atomic.Value(u16) = std.atomic.Value(u16).init(0),
     last_kind: std.atomic.Value(u8) = std.atomic.Value(u8).init(0),
 
@@ -58,7 +57,7 @@ pub const ArangoDB = struct {
         return try std.fmt.allocPrint(ctx.allocator, "{s}/_db/{s}/_api/cursor", .{ self.base_url, self.db });
     }
 
-    /// Run an AQL statement (typically an INSERT/REMOVE) through `/_api/cursor`.
+    /// Run an AQL statement (usually INSERT or REMOVE) through `/_api/cursor`.
     pub fn put(self: *ArangoDB, ctx: *root.Context, statement: []const u8) !void {
         self.last_status.store(0, .monotonic);
         self.last_kind.store(@backingInt(root.Error.ErrorKind.none), .monotonic);
@@ -85,9 +84,9 @@ pub const ArangoDB = struct {
         }
     }
 
-    /// Run a read AQL statement (a RETURN/COLLECT) through `/_api/cursor` and
-    /// return the response body, owned by `ctx.allocator`. Returns `null` when
-    /// the server answers 404 or with an empty body. Caller frees.
+    /// Run a read AQL statement (RETURN or COLLECT) through `/_api/cursor` and
+    /// return the response body, owned by `ctx.allocator`. Return `null` when the
+    /// server answers 404 or sends an empty body. Caller frees.
     pub fn get(self: *ArangoDB, ctx: *root.Context, statement: []const u8) !?[]const u8 {
         self.last_status.store(0, .monotonic);
         self.last_kind.store(@backingInt(root.Error.ErrorKind.none), .monotonic);
@@ -152,7 +151,7 @@ pub const ArangoDB = struct {
     }
 
     /// Run an arbitrary AQL statement through `/_api/cursor` and return the
-    /// response body (the `result` array), owned by `ctx.allocator`. Caller frees.
+    /// response body (`result` array), owned by `ctx.allocator`. Caller frees.
     pub fn query(self: *ArangoDB, ctx: *root.Context, statement: []const u8) ![]const u8 {
         self.last_status.store(0, .monotonic);
         self.last_kind.store(@backingInt(root.Error.ErrorKind.none), .monotonic);
@@ -183,7 +182,7 @@ pub const ArangoDB = struct {
         return try ctx.allocator.dupe(u8, sb.buf[0..sb.pos]);
     }
 
-    /// Thread-safe last-failure accessor. Returns `null` on recent success.
+    /// Return the last failure. This is thread-safe and returns `null` after a success.
     pub fn lastError(self: *ArangoDB) ?root.Error.DataSourceError {
         const kind = @as(root.Error.ErrorKind, @fromBackingInt(@intCast(self.last_kind.load(.monotonic))));
         if (kind == .none) return null;

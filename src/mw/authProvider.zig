@@ -13,13 +13,13 @@ pub const BasicAuthMode = "Basic";
 pub const ApiKeyAuthMode = "ApiKey";
 pub const OAuthAuthMode = "OAuth";
 
-/// JWKS refresh resilience: base interval between successful refreshes and the
-/// cap on exponential backoff after consecutive failures, so a dead IdP is not
-/// stampeded by the refresh cron or by failed token validations.
+/// JWKS refresh limits: base interval between successful refreshes, and the
+/// maximum backoff after consecutive failures. These limits prevent a dead IdP
+/// from being flooded by the refresh cron or by failed token validations.
 const jwks_min_interval_ms: i128 = 30_000;
 const jwks_max_backoff_ms: i128 = 300_000;
 
-/// Exponential backoff (capped) before retrying a failed JWKS fetch.
+/// Capped exponential backoff before retrying a failed JWKS fetch.
 fn jwksRetryDelayMs(failures: u32) i128 {
     const shift = @min(failures, 5);
     return @min(jwks_max_backoff_ms, jwks_min_interval_ms * (@as(i128, 1) << @intCast(shift)));
@@ -55,12 +55,11 @@ pub const publicKeys = struct {
 };
 
 pub const jwtClaims = struct {
-    // Claims are made optional because real IdP tokens (Keycloak, Google, …)
-    // routinely omit some of them — Keycloak access tokens, for example, do not
-    // include `nbf`, and `jti`/`aud` vary by issuer. `getClaimsT` treats a
-    // missing non-optional field as a hard parse error, which surfaced as
-    // `TokenInvalidClaims` for every valid token. Optional fields default to
-    // null and the caller sees only the claims that were actually present.
+    // Claims are optional because IdP tokens (Keycloak, Google, ...) often omit
+    // some of them. Keycloak access tokens omit `nbf`, and `jti`/`aud` vary by
+    // issuer. `getClaimsT` treats a missing non-optional field as a parse error,
+    // which caused `TokenInvalidClaims` for valid tokens. Missing fields default
+    // to null; the caller sees only the claims that were present.
     iss: ?[]const u8 = null,
     iat: ?u64 = null,
     exp: ?u64 = null,
@@ -68,7 +67,7 @@ pub const jwtClaims = struct {
     sub: ?[]const u8 = null,
     jti: ?[]const u8 = null,
     nbf: ?u64 = null,
-    /// optional RBAC role claim; absent in a token leaves this empty
+    /// Optional RBAC role claim. An absent claim leaves this empty.
     role: []const u8 = "",
 };
 
@@ -98,17 +97,17 @@ mutex: std.Io.Mutex = undefined,
 refreshInterval: i16 = 60, // seconds
 pathUrl: []const u8 = undefined,
 
-/// When set, OAuth tokens must carry this `aud` (audience) claim. Optional so
-/// existing deployments without it are unaffected. Wired from `OAUTH_AUDIENCE`.
+/// When set, OAuth tokens must carry this `aud` (audience) claim. Optional, so
+/// deployments without it are unaffected. Wired from `OAUTH_AUDIENCE`.
 expected_audience: ?[]const u8 = null,
-/// When set, OAuth tokens must be issued by this `iss` (issuer). Optional.
+/// When set, OAuth tokens must carry this `iss` (issuer) claim. Optional.
 /// Wired from `OAUTH_ISSUER`.
 expected_issuer: ?[]const u8 = null,
 
 /// JWKS refresh bookkeeping for surge protection. `last_refresh_ms` is the
-/// monotonic timestamp (ms) of the last attempt; `refresh_failures` counts
-/// consecutive failures; `last_refresh_ok` records the last outcome so the
-/// health check can report JWKS freshness.
+/// monotonic timestamp in ms of the last attempt. `refresh_failures` counts
+/// consecutive failures. `last_refresh_ok` records the last outcome for the
+/// health check.
 last_refresh_ms: i128 = 0,
 refresh_failures: u32 = 0,
 last_refresh_ok: bool = true,
@@ -120,8 +119,8 @@ pub fn create(c: *root.container, m: AuthMode) anyerror!*AuthProvider {
     return auth;
 }
 
-/// Constant-time equality for two byte slices (content; length must match).
-/// Avoids leaking the secret via timing side-channels.
+/// Constant-time byte-slice equality. The lengths must match. This avoids
+/// leaking the secret through timing side-channels.
 fn constTimeEql(a: []const u8, b: []const u8) bool {
     if (a.len != b.len) {
         return false;
@@ -148,9 +147,9 @@ fn authToken(header: []const u8) ?[]const u8 {
 }
 
 /// Look up a credential in the configured KV store under `prefix ++ key`.
-/// Returns an allocator-owned copy of the stored value (caller must free) or
-/// null when no KV store is configured or the lookup fails. Used to augment the
-/// static in-memory `keys` map so credentials can live in Redis/etcd/etc.
+/// Return an allocator-owned copy of the stored value (the caller must free),
+/// or null when no KV store is configured or the lookup fails. This augments
+/// the static in-memory `keys` map with credentials in Redis, etcd, etc.
 fn kvLookup(self: *Self, ctx: *root.Context, prefix: []const u8, key: []const u8) ?[]const u8 {
     const kv = self.container.defaultKV orelse return null;
     const full = std.fmt.allocPrint(ctx.allocator, "{s}{s}", .{ prefix, key }) catch return null;
@@ -168,18 +167,18 @@ pub fn validateBasicAuth(self: *Self, allocator: std.mem.Allocator, authHeader: 
     defer allocator.free(decoded);
     try Decoder.decode(decoded, token);
 
-    // Split on the FIRST colon only: everything after it is the password, so a
-    // password may itself contain colons. Without a colon the credential is
-    // malformed — reject instead of reading an undefined `headerPassword`.
+    // Split on only the first colon. Everything after it is the password, so a
+    // password can contain colons. A credential without a colon is malformed;
+    // reject it instead of reading undefined data.
     const colon = std.mem.indexOfScalar(u8, decoded, ':') orelse
         return AuthError.InvalidCredentials;
     const headerKey = decoded[0..colon];
     const headerPassword = decoded[colon + 1 ..];
 
-    // Static (in-memory) keys map is the first authority.
+    // The static in-memory keys map is the first authority.
     if (self.keys.contains(headerKey)) {
         if (self.keys.get(headerKey)) |value| {
-            // Constant-time comparison to avoid leaking the password via timing.
+            // Use constant-time comparison to avoid leaking the password through timing.
             if (constTimeEql(value, headerPassword)) {
                 return;
             }
@@ -187,9 +186,9 @@ pub fn validateBasicAuth(self: *Self, allocator: std.mem.Allocator, authHeader: 
         return AuthError.InvalidCredentials;
     }
 
-    // KV augmentation: a username absent from the static map is still valid if it
-    // exists in the configured KV store (e.g. Redis) with a matching password,
-    // so operators can rotate credentials without a restart.
+    // KV augmentation: a username absent from the static map is valid if it
+    // exists in the configured KV store (e.g. Redis) with a matching password.
+    // Operators can then rotate credentials without a restart.
     if (ctx) |c| {
         if (self.kvLookup(c, "auth:basic:", headerKey)) |stored| {
             defer allocator.free(stored);
@@ -206,25 +205,23 @@ pub fn validateBasicAuth(self: *Self, allocator: std.mem.Allocator, authHeader: 
 pub fn validateAPIKeyAuth(self: *Self, allocator: std.mem.Allocator, authHeader: []const u8, ctx: ?*root.Context) AuthError!void {
     const token = authToken(authHeader) orelse return AuthError.InvalidAuthToken;
 
-    // Static (in-memory) keys map is the first authority.
+    // The static in-memory keys map is the first authority.
     if (self.keys.contains(token)) {
         return;
     }
 
     // KV augmentation: a key absent from the static map is valid only when the
     // stored credential equals the presented token. Compare in constant time,
-    // as the Basic-auth path does, so a stored value that is merely present —
-    // but does not match — cannot authenticate. This keeps the KV contract
-    // consistent with static map: the credential itself authorizes, not an
-    // existence check.
+    // as in the Basic-auth path, so a present but mismatched value cannot
+    // authenticate. The credential itself authorizes, not an existence check.
     if (ctx) |c| {
         if (self.kvLookup(c, "auth:apikey:", token)) |stored| {
             defer allocator.free(stored);
             if (constTimeEql(stored, token)) {
                 return;
             }
-            // A present-but-mismatched value is an invalid key, same as an
-            // unknown one — do not distinguish them to the caller.
+            // A present but mismatched value is an invalid key, same as an
+            // unknown one. Do not distinguish them for the caller.
             return AuthError.InvalidAuthAPIHeader;
         }
     }
@@ -235,7 +232,6 @@ pub fn validateAPIKeyAuth(self: *Self, allocator: std.mem.Allocator, authHeader:
 pub fn validateOAuthToken(self: *Self, allocator: std.mem.Allocator, authHeader: []const u8) AuthError!void {
     const token = authToken(authHeader) orelse return AuthError.InvalidAuthToken;
 
-    // split and identify the token key id
     var jwtTokenizer = jwt.Token.init(allocator);
     jwtTokenizer.parse(token);
     defer jwtTokenizer.deinit();
@@ -247,9 +243,8 @@ pub fn validateOAuthToken(self: *Self, allocator: std.mem.Allocator, authHeader:
     };
     defer jwtHeader.deinit();
 
-    // `kid` is optional: absent in many tokens. Keep it optional so we never
-    // compare an uninitialized slice against the key set (the old code left
-    // `kid` undefined and read garbage when the header omitted it).
+    // `kid` is optional and absent in many tokens. Keep it optional so we never
+    // compare an uninitialized slice against the key set.
     var kid: ?[]const u8 = null;
     if (jwtHeader.value.object.get("kid")) |k| {
         kid = k.string;
@@ -273,8 +268,8 @@ pub fn validateOAuthToken(self: *Self, allocator: std.mem.Allocator, authHeader:
     }
 
     // Verify the signature against the matched JWKS public key before trusting
-    // any claims. Without this, a token with valid claims but no (or a forged)
-    // signature was accepted — anyone could mint a JWT with arbitrary claims.
+    // any claims. Otherwise, a token with forged or no signature is accepted,
+    // and anyone can mint a JWT with arbitrary claims.
     if (!self.verifyTokenSignature(allocator, token, publicKey)) {
         self.logErr("oauth validate: signature verification failed");
         return AuthError.TokenInvalidClaims;
@@ -293,24 +288,18 @@ pub fn validateOAuthToken(self: *Self, allocator: std.mem.Allocator, authHeader:
     defer validator.deinit();
 
     const now = @as(i64, @intCast(@divFloor(utils.nowReal().nanoseconds, 1_000_000_000)));
-    // validator.hasBeenIssuedBy(publicKey.) // iss
-    // validator.isRelatedTo("sub") // sub
-    // validator.isIdentifiedBy("jti rrr") // jti
-    // validator.isPermittedFor("example.com") // audience
-    // validator.hasBeenIssuedBefore(now) // iat, now is time timestamp
-    // validator.isMinimumTimeBefore(now) // nbf, now is time timestamp
     if (validator.isExpired(now)) {
         return AuthError.TokenInvalidClaims;
     }
 
-    // Enforce not-before (nbf): reject tokens that are not yet valid. Safe to
-    // always enforce — the validator treats a missing nbf claim as valid.
+    // Enforce not-before (`nbf`) to reject tokens that are not yet valid. The
+    // validator treats a missing `nbf` claim as valid.
     if (!validator.isMinimumTimeBefore(now)) {
         return AuthError.TokenInvalidClaims;
     }
 
-    // Enforce audience / issuer only when explicitly configured, so existing
-    // deployments that don't set them are unaffected.
+    // Enforce audience and issuer only when configured, so existing deployments
+    // are unaffected.
     if (self.expected_audience) |aud| {
         if (!validator.isPermittedFor(&[_][]const u8{aud})) {
             return AuthError.TokenInvalidClaims;
@@ -325,21 +314,20 @@ pub fn validateOAuthToken(self: *Self, allocator: std.mem.Allocator, authHeader:
     return;
 }
 
-/// Log an error against the wired container; the container is always present in
-/// production and in the tests (which pass a stack container).
+/// Log an error against the wired container. The container is always present in
+/// production and in tests, which pass a stack container.
 fn logErr(self: *Self, msg: []const u8) void {
     self.container.log.Err(self.container.allocator, msg);
 }
 
-/// Verify a JWT's RSA signature against a JWKS `publiKey`. Only the `RS*` family
-/// is accepted; anything else (none/HS/EC) returns false so a token is never
-/// trusted under an algorithm we can't actually verify. The returned bool is the
-/// verdict: `true` means the signature checked out for `key`.
+/// Verify a JWT RSA signature against a JWKS `publiKey`. Only the `RS*` family
+/// is accepted. Any other algorithm (`none`, `HS`, `EC`) returns false. Returns
+/// true only when the signature is valid for `key`.
 fn verifyTokenSignature(self: *Self, allocator: std.mem.Allocator, token: []const u8, key: *publiKey) bool {
     _ = self;
-    // Be explicit about the algorithm: refuse to verify anything we don't support
-    // rather than risk an alg-confusion downgrade (e.g. `none` or `HS256` with
-    // the public key treated as an HMAC secret).
+    // Check the algorithm explicitly. Refuse any unsupported algorithm to avoid
+    // an algorithm-confusion downgrade (`none`, or `HS256` with the public key
+    // treated as an HMAC secret).
     if (key.alg.len < 2 or !std.mem.eql(u8, key.alg[0..2], "RS")) {
         return false;
     }
@@ -349,23 +337,20 @@ fn verifyTokenSignature(self: *Self, allocator: std.mem.Allocator, token: []cons
     const e = jwt.utils.base64UrlDecode(allocator, key.e) catch return false;
     defer allocator.free(e);
 
-    // Reject obviously unusable keys before handing them to the crypto layer,
-    // which asserts (panics) on empty/malformed modulus/exponent.
+    // Reject empty modulus or exponent before calling the crypto layer, which
+    // panics on malformed keys.
     if (n.len == 0 or e.len == 0) return false;
 
     const rsa_pub = jwt.crypto_rsa.PublicKey.fromBytes(n, e) catch return false;
-    // A `SigningMethodRS256` instance re-parses the token and validates the
-    // header (`typ`, `alg`) plus the RS256 signature against `rsa_pub`. Any
-    // mismatch returns an error → reject.
     var method = jwt.SigningMethodRS256.init(allocator);
     // `parse` validates the header (`typ`, `alg`) and the RS256 signature
-    // against `rsa_pub`; on success it returns a Token allocated from the
-    // request arena (freed when the request ends), so we don't deinit it here.
+    // against `rsa_pub`. The returned Token is arena-owned by the request, so it
+    // needs no deinit here.
     _ = method.parse(token, rsa_pub) catch return false;
     return true;
 }
 
-/// Free the heap copies made by `refreshKeys` for one JWKS key.
+/// Free the heap copies that `refreshKeys` made for one JWKS key.
 fn freePubKey(allocator: std.mem.Allocator, key: publiKey) void {
     allocator.free(key.kid);
     allocator.free(key.kty);
@@ -396,7 +381,6 @@ pub fn retrieveUserName(_: *Self, allocator: std.mem.Allocator, authHeader: []co
 pub fn retrieveClaims(_: *Self, allocator: std.mem.Allocator, authHeader: []const u8) AuthError!jwtClaims {
     const token = authToken(authHeader) orelse return AuthError.InvalidAuthToken;
 
-    // split and identify the token key id
     var jwtTokenizer = jwt.Token.init(allocator);
     jwtTokenizer.parse(token);
     defer jwtTokenizer.deinit();
@@ -408,11 +392,10 @@ pub fn retrieveClaims(_: *Self, allocator: std.mem.Allocator, authHeader: []cons
     };
     defer claims.deinit();
 
-    // The claim strings live inside `jwtTokenizer`'s internal arena, which
-    // `jwtTokenizer.deinit()` frees. Returning `claims.value` directly would hand
-    // the caller slices into freed memory (use-after-free). Dup each present
-    // string field into `allocator` (the request arena in RBAC/request paths) so
-    // the returned struct stays valid after the arena is released. Callers own
+    // The claim strings live in `jwtTokenizer`'s internal arena, which
+    // `jwtTokenizer.deinit()` frees. Returning `claims.value` directly would
+    // give the caller slices into freed memory. Dup each present string field
+    // into `allocator` (the request arena in RBAC/request paths). Callers own
     // the duped slices.
     var result: jwtClaims = .{};
     if (claims.value.iss) |v| {
@@ -437,17 +420,17 @@ pub fn refreshKeys(ctx: *Context) !void {
     const ap = ctx.container.authProvider;
     const now_ms = @divFloor(utils.nowMonotonic().nanoseconds, 1_000_000);
 
-    // Surge protection: never refresh more often than the base interval, and
-    // back off exponentially after consecutive failures. Within the window we
-    // keep the last-known-good keys instead of stampeding an unresponsive IdP.
+    // Surge protection: refresh no more often than the base interval, and back
+    // off exponentially after consecutive failures. Inside the window, keep the
+    // last-known-good keys instead of flooding an unresponsive IdP.
     const since_ms = if (ap.last_refresh_ms == 0) std.math.maxInt(i128) else now_ms - ap.last_refresh_ms;
     const min_interval_ms = if (ap.refresh_failures == 0) jwks_min_interval_ms else jwksRetryDelayMs(ap.refresh_failures);
     if (since_ms < min_interval_ms) {
         return;
     }
 
-    // `ok` is captured by the defer so a successful fetch resets the failure
-    // count while any early return below records a failure for the next backoff.
+    // The defer reads `ok` so a successful fetch resets the failure count, while
+    // any early return records a failure for the next backoff.
     var ok = false;
     defer {
         ap.last_refresh_ms = now_ms;
@@ -471,7 +454,7 @@ pub fn refreshKeys(ctx: *Context) !void {
     req.method = std.http.Method.GET;
 
     var res = try req.getResponse(.{});
-    switch (res.status) { //expand more
+    switch (res.status) {
         404 => {
             return ClientError.EntityNotFound;
         },
@@ -479,7 +462,7 @@ pub fn refreshKeys(ctx: *Context) !void {
             return ClientError.ServiceNotReachable;
         },
         else => {
-            // do nothing
+            // Other status codes proceed to body parsing.
         },
     }
 
@@ -490,10 +473,10 @@ pub fn refreshKeys(ctx: *Context) !void {
     );
     defer parsed.deinit();
 
-    // The `parsed` JSON doc (and every slice inside `key`) is owned by the
+    // The `parsed` JSON document and every slice in `key` are owned by the
     // response allocator and freed by `parsed.deinit()` below. Store heap copies
-    // instead of the dangling slices, or every later verification reads freed
-    // memory. Use the same allocator that initialized `pubKeys`.
+    // instead of dangling slices, or later verification reads freed memory. Use
+    // the allocator that owns `pubKeys`.
     for (parsed.value.keys) |key| {
         const owned = publiKey{
             .kid = ctx.container.bootstrap.dupe(u8, key.kid) catch |e| {
@@ -522,7 +505,7 @@ pub fn refreshKeys(ctx: *Context) !void {
             },
         };
         ap.mutex.lockUncancelable(ctx.io);
-        // Replace any prior copy for this kid and free the old one to avoid leak.
+        // Replace any prior copy for this kid and free the old one to avoid a leak.
         if (ap.pubKeys.fetchRemove(key.kid)) |old| {
             freePubKey(ctx.container.bootstrap, old.value);
         }
@@ -534,14 +517,12 @@ pub fn refreshKeys(ctx: *Context) !void {
     ctx.info("oatuh keys refreshed");
 }
 
-/// Reports whether the last JWKS refresh succeeded. Wired as a custom health
-/// check so Kubernetes can fail the liveness probe when the IdP is unreachable
-/// for too long (the refresh cron keeps retrying with backoff in the meantime).
+/// Report whether the last JWKS refresh succeeded. Wired as a custom health
+/// check so Kubernetes can fail the liveness probe when the IdP stays
+/// unreachable. The refresh cron keeps retrying with backoff in the meantime.
 pub fn jwksHealthy(self: *Self) bool {
     return self.last_refresh_ok;
 }
-
-// ===================== Tests =====================
 
 test "AuthMode.str returns correct strings" {
     try std.testing.expectEqualStrings("Basic", AuthMode.Basic.str());
@@ -550,12 +531,9 @@ test "AuthMode.str returns correct strings" {
 }
 
 test "jwksRetryDelayMs backs off exponentially and caps" {
-    // failures == 0 still yields the base interval via the helper.
     try std.testing.expectEqual(jwks_min_interval_ms, jwksRetryDelayMs(0));
-    // 1 failure -> 2x base, 3 failures -> 8x base.
     try std.testing.expectEqual(jwks_min_interval_ms * 2, jwksRetryDelayMs(1));
     try std.testing.expectEqual(jwks_min_interval_ms * 8, jwksRetryDelayMs(3));
-    // Capped at the max backoff regardless of how many failures have stacked.
     try std.testing.expectEqual(jwks_max_backoff_ms, jwksRetryDelayMs(5));
     try std.testing.expectEqual(jwks_max_backoff_ms, jwksRetryDelayMs(10));
 }
@@ -639,8 +617,8 @@ test "validateBasicAuth accepts password containing colons" {
     const allocator = std.testing.allocator;
     var keys = std.StringHashMap([]const u8).init(allocator);
     defer keys.deinit();
-    // The stored password itself contains colons; only the FIRST colon in the
-    // decoded credential separates user from password.
+    // The stored password contains colons. Only the first colon in the decoded
+    // credential separates the user from the password.
     try keys.put("user", "pass:with:colons");
 
     var auth = AuthProvider{
@@ -670,9 +648,8 @@ test "validateBasicAuth rejects credential without colon" {
     };
 
     var buf: [64]u8 = undefined;
-    // No colon means there is no password segment at all. The old code left
-    // `headerPassword` undefined and compared against garbage; it must now
-    // fail cleanly instead of depending on undefined memory.
+    // Without a colon there is no password segment. `headerPassword` must not
+    // read undefined memory.
     const enc = std.base64.standard.Encoder.encode(&buf, "user");
     const header = try std.fmt.allocPrint(allocator, "Basic {s}", .{enc});
     defer allocator.free(header);
@@ -687,8 +664,8 @@ test "validateBasicAuth accepts empty password" {
     const allocator = std.testing.allocator;
     var keys = std.StringHashMap([]const u8).init(allocator);
     defer keys.deinit();
-    // An empty stored password is a legitimate (if weak) credential; the
-    // trailing colon yields an empty password slice, not an undefined one.
+    // An empty stored password is a valid, if weak, credential. The trailing
+    // colon yields an empty password slice.
     try keys.put("user", "");
 
     var auth = AuthProvider{
@@ -712,10 +689,10 @@ test "validateAPIKeyAuth KV accepts matching stored value" {
     const kv = try allocator.create(root.KVStore);
     kv.* = root.KVStore.init(mem, .memory, null);
     c.defaultKV = kv;
-    defer kv.deinit(allocator); // frees the memory backend and the wrapper
+    defer kv.deinit(allocator); // Frees the memory backend and the wrapper.
 
     var ctx: root.Context = .{ .allocator = allocator, .container = &c };
-    // The KV contract is that the stored credential equals the presented token.
+    // The KV contract requires the stored credential to equal the presented token.
     try kv.set(&ctx, "auth:apikey:my-token", "my-token");
 
     var keys = std.StringHashMap([]const u8).init(allocator);
@@ -739,7 +716,7 @@ test "validateAPIKeyAuth KV rejects mismatched stored value" {
     defer kv.deinit(allocator);
 
     var ctx: root.Context = .{ .allocator = allocator, .container = &c };
-    // A present key whose value does not match the token must NOT authenticate.
+    // A present key with a value that does not match the token must not authenticate.
     try kv.set(&ctx, "auth:apikey:my-token", "some-other-value");
 
     var keys = std.StringHashMap([]const u8).init(allocator);
@@ -824,13 +801,9 @@ test "validateAPIKeyAuth rejects unknown bare key" {
     try std.testing.expectError(AuthError.InvalidAuthAPIHeader, auth.validateAPIKeyAuth(allocator, "wrong-key", null));
 }
 
-// --- OAuth `aud` / `iss` / expiry enforcement -------------------------------
-// `validateOAuthToken` checks the `kid`, `exp`, `nbf`, `aud` and `iss` claims
-// but (by design) does not cryptographically verify the RSA signature — the
-// signature is trusted once the `kid` resolves to a configured JWKS key. So we
-// can exercise the claim-enforcement paths with a structurally valid JWT whose
-// signature is a dummy. This is exactly what the OAuth `aud` test needs: it
-// proves `expected_audience` / `expected_issuer` gating works end-to-end.
+// OAuth `aud`, `iss` and expiry enforcement tests. `makeOAuthJwt` builds a
+// structurally valid JWT with a dummy signature, so `validateOAuthToken` is
+// expected to reject every case with `TokenInvalidClaims`.
 
 fn b64url(alloc: std.mem.Allocator, in: []const u8) ![]u8 {
     const a = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -894,10 +867,9 @@ fn makeOAuthProvider(alloc: std.mem.Allocator, container: *root.container, aud: 
     };
 }
 
-// Regression test for the signature-verification gate (audit item 2): a JWT
-// whose claims are otherwise valid but whose RSA signature cannot be verified
-// against the configured JWKS key must be rejected. Before the fix this token
-// was accepted, letting anyone mint a JWT with arbitrary claims.
+// Regression test for the signature-verification gate: a JWT with valid claims
+// but an unverifiable RSA signature must be rejected. Otherwise anyone can
+// mint a JWT with arbitrary claims.
 test "validateOAuthToken rejects token with unverifiable signature" {
     const alloc = std.testing.allocator;
     var c = root.container{ .allocator = alloc, .log = try root.logger.create(alloc) };
@@ -954,7 +926,7 @@ test "validateOAuthToken rejects expired token" {
     var auth = try makeOAuthProvider(alloc, &c, "my-audience", "issuer");
     defer auth.pubKeys.deinit();
 
-    // exp in the past (1s after epoch); nbf also past so not-before passes.
+    // exp is in the past (1s after epoch); nbf is also in the past so it passes.
     const jwt_str = try makeOAuthJwt(alloc, "my-audience", "issuer", 1, 1);
     defer alloc.free(jwt_str);
     const header = try std.fmt.allocPrint(alloc, "Bearer {s}", .{jwt_str});
@@ -963,9 +935,8 @@ test "validateOAuthToken rejects expired token" {
     try std.testing.expectError(AuthError.TokenInvalidClaims, auth.validateOAuthToken(alloc, header));
 }
 
-// Audit item 3: a token whose header omits `kid` must be rejected cleanly. The
-// previous code left `kid` undefined and compared garbage against the key set
-// (reading uninitialized memory) instead of denying.
+// A token whose header omits `kid` must be rejected cleanly. The old code left
+// `kid` undefined and compared garbage against the key set.
 test "validateOAuthToken rejects token without kid" {
     const alloc = std.testing.allocator;
     var c = root.container{ .allocator = alloc, .log = try root.logger.create(alloc) };

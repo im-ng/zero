@@ -2,14 +2,15 @@ const std = @import("std");
 const root = @import("../zero.zig");
 const utils = root.utils;
 
-/// SQLite-backed KV store, layering on the existing `SQLite` datasource. Values
-/// are stored in a `kv(k TEXT PRIMARY KEY, v BLOB, exp INTEGER)` table (created
-/// lazily). `exp` is a monotonic nanosecond deadline (0 = no expiry).
+/// SQLite-backed KV store on the existing `SQLite` datasource. Values live in a
+/// `kv(k TEXT PRIMARY KEY, v BLOB, exp INTEGER)` table created lazily. `exp` is
+/// a monotonic nanosecond deadline (0 means no expiry).
 pub const KVSQLite = struct {
     db: *root.SQLite,
     allocator: std.mem.Allocator,
 
-    /// Frees the wrapper. `db` is borrowed from `container.SQL`, destroyed separately.
+    /// Free the wrapper. `db` is borrowed from `container.SQL` and destroyed
+    /// separately.
     pub fn deinit(self: *KVSQLite, allocator: std.mem.Allocator) void {
         allocator.destroy(self);
     }

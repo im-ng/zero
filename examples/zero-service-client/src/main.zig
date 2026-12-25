@@ -10,7 +10,7 @@ pub const std_options: std.Options = .{
     .logFn = zero.logger.custom,
 };
 
-// {"data":{"iss":"http://localhost:9990/realms/zero","iat":1790733012,"exp":1790734812,"aud":"account","sub":"302f9fbb-2082-4b85-93ee-ebb8c1ccd254","jti":"trrtcc:369b2d3a-cff3-4625-c5ab-d0b868b7629e","nbf":null,"role":""}
+// Example upstream payload:
 
 pub const publicKey = struct {
     kid: []const u8,
@@ -45,10 +45,10 @@ pub fn main(init: std.process.Init) !void {
 
     const app = try App.new(allocator, init.io, init.environ_map);
 
-    // Per-service outbound config: auth + circuit breaker. Explicit values here
-    // override any SERVICE_AUTHSERVICE_* env defaults resolved by addHttpService.
+    // Per-service outbound config: auth and circuit breaker. Explicit values here
+    // override any `SERVICE_AUTHSERVICE_*` env defaults that `addHttpService`
+    // resolves.
     var svc_opts: zero.client.ServiceOptions = .{};
-    // svc_opts.circuitBreaker =.{.failure_threshold = 5,.cooldown_ms = 30_000 };
 
     const svc_key = app.config.getOrDefault("AUTH_API_KEY", "");
     if (svc_key.len > 0) {

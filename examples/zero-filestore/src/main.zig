@@ -16,8 +16,8 @@ pub fn main(init: std.process.Init) !void {
 
     const app = try App.new(allocator, init.io, init.environ_map);
 
-    // Register a local file store rooted at./data/uploads. With FILE_STORE_ROOT
-    // set in config this is also auto-registered as the default store.
+    // Register a local file store rooted at `./data/uploads`. When `FILE_STORE_ROOT`
+    // is set in config, the framework also registers it as the default store.
     try app.addFileStore("uploads", .local, .{ .root = "./data/uploads" });
 
     try app.get("/", indexHandler);
@@ -40,23 +40,23 @@ fn indexHandler(ctx: *Context) !void {
 }
 
 fn uploadHandler(ctx: *Context) !void {
-    const f = (try ctx.GetFile("file")) orelse {
+    const f = (try ctx.getFile("file")) orelse {
         ctx.response.setStatus(.bad_request);
         try ctx.json(.{ .@"error" = "no 'file' field in multipart form" });
         return;
     };
 
-    // Persist the uploaded bytes into the "uploads" store (keyed by filename).
-    try ctx.SaveFileToStore("uploads", f.filename, f.data);
+    // Save the uploaded bytes in the `uploads` store under the filename.
+    try ctx.saveFileToStore("uploads", f.filename, f.data);
 
     try ctx.json(.{ .stored = f.filename, .bytes = f.size });
 }
 
 fn downloadHandler(ctx: *Context) !void {
     const name = ctx.param("name");
-    // `data` is request-arena owned; write it via the response writer (not
-    // `response.body`) so it is flushed before the arena is reset.
-    const data = (try ctx.GetFileFromStore("uploads", name)) orelse {
+    // The request arena owns `data`. Write it through `response.writer()` instead
+    // of `response.body`, so it is flushed before the arena is reset.
+    const data = (try ctx.getFileFromStore("uploads", name)) orelse {
         ctx.response.setStatus(.not_found);
         return;
     };

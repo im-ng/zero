@@ -4,16 +4,17 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
-    // Forward the feature flags into the zero dependency so `-Dkafka=false`
-    // `-Dduckdb=false` disable those backends (and their system libs) here too.
+    // Forward feature flags to the zero dependency. `-Dkafka=false`,
+    // `-Dduckdb=false`, and `-Dsqlite=false` disable those backends and their
+    // system libraries here too.
     const kafka = b.option(bool, "kafka", "Enable Kafka/RDKafka pub-sub support (default on)") orelse true;
     const duckdb = b.option(bool, "duckdb", "Enable DuckDB in-process OLAP support (default on)") orelse true;
+    const sqlite = b.option(bool, "sqlite", "Enable SQLite in-process SQL support (default on)") orelse true;
 
-    const zero = b.dependency("zero", .{ .kafka = kafka, .duckdb = duckdb });
+    const zero = b.dependency("zero", .{ .kafka = kafka, .duckdb = duckdb, .sqlite = sqlite });
 
     const exe = b.addExecutable(.{
         .name = "basic",
-        // .use_llvm = true,
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/main.zig"),
             .target = target,

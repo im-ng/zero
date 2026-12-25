@@ -4,14 +4,14 @@ const zul = root.zul;
 const utils = root.utils;
 const constants = root.constants;
 
-/// GCS (Google Cloud Storage) object store over the JSON / resumable-upload
+/// GCS (Google Cloud Storage) object store over the JSON and resumable-upload
 /// REST API, authenticated with an OAuth2 bearer token.
-/// The token is obtained via the OAuth2 client-credentials grant against
+/// Obtains the token with the OAuth2 client-credentials grant against
 /// `GCS_TOKEN_URL` (default `https://oauth2.googleapis.com/token`) using
-/// `GCS_CLIENT_ID` / `GCS_CLIENT_SECRET` / `GCS_SCOPE`. When `GCS_ACCESS_TOKEN`
-/// is set it is used directly (no fetch), which also covers token-injected
-/// deployments (workload identity, sidecars). The downloaded object body is
-/// returned in the response; keys map to GCS object names under `bucket`.
+/// `GCS_CLIENT_ID`, `GCS_CLIENT_SECRET`, and `GCS_SCOPE`. When `GCS_ACCESS_TOKEN`
+/// is set, it is used directly with no fetch. This also covers token-injected
+/// deployments (workload identity, sidecars). The response returns the downloaded
+/// object body. Keys map to GCS object names under `bucket`.
 pub const FileStoreGCS = struct {
     allocator: std.mem.Allocator,
     endpoint: []const u8,
@@ -21,18 +21,18 @@ pub const FileStoreGCS = struct {
     client_id: []const u8,
     client_secret: []const u8,
     scope: []const u8,
-    /// When non-empty, used verbatim as the bearer token (no token fetch).
+    /// When non-empty, used verbatim as the bearer token with no token fetch.
     access_token_override: []const u8,
 
     token: ?[]const u8 = null,
     token_expires_at_ns: i128 = 0,
-    // Serializes token refresh so concurrent file ops can't free-and-replace
-    // `token` underneath each other.
+    // Serializes token refresh so concurrent file operations cannot free and
+    // replace `token` under each other.
     token_mutex: std.Io.Mutex = .init,
 
     max_bytes: usize = constants.DEFAULT_FILESTORE_MAX_BYTES_S3,
 
-    /// Resolved parameters for `create`. `open` fills these from env.
+    /// Resolved parameters for `init`. `open` fills these from env.
     pub const Options = struct {
         endpoint: []const u8 = "https://storage.googleapis.com",
         bucket: []const u8,
@@ -44,8 +44,8 @@ pub const FileStoreGCS = struct {
         access_token_override: []const u8 = "",
     };
 
-    /// Direct constructor used by tests and callers that already hold the
-    /// resolved parameters. `open` reads the same keys from env and calls this.
+    /// Direct constructor for tests and callers that already hold the resolved
+    /// parameters. `open` reads the same keys from env and calls this.
     pub fn init(allocator: std.mem.Allocator, opts: Options) !*FileStoreGCS {
         if (opts.bucket.len == 0) return error.GcsBucketRequired;
 
@@ -85,7 +85,7 @@ pub const FileStoreGCS = struct {
         });
     }
 
-    /// Frees the GCS client and all owned config strings allocated in `open`.
+    /// Frees the GCS client and all config strings allocated in `open`.
     pub fn deinit(self: *FileStoreGCS) void {
         const allocator = self.allocator;
         allocator.free(self.endpoint);
@@ -108,7 +108,7 @@ pub const FileStoreGCS = struct {
         }
         self.token_mutex.lockUncancelable(utils.io);
         defer self.token_mutex.unlock(utils.io);
-        // Re-check after taking the lock: another op may have refreshed.
+        // Re-check after taking the lock: another operation may have refreshed.
         if (self.token) |t| {
             if (utils.nowMonotonic().nanoseconds < self.token_expires_at_ns) {
                 return t;
@@ -130,8 +130,8 @@ pub const FileStoreGCS = struct {
         if (self.token) |old| {
             self.allocator.free(old);
         }
-        // Refresh 30s before the real `expires_in` lapses (previously a
-        // hardcoded 3600s with the actual `expires_in` ignored).
+        // Refresh 30 seconds before the real `expires_in` lapses. Earlier code
+        // used a hardcoded 3600s and ignored `expires_in`.
         self.token_expires_at_ns = utils.nowMonotonic().nanoseconds +
             @as(i128, tok.expires_in) * 1_000_000_000 - 30_000_000_000;
         self.token = tok.access_token;
@@ -240,7 +240,7 @@ pub const FileStoreGCS = struct {
         return out.toOwnedSlice();
     }
 
-    // Paginate over `list` results without leaking non-returned keys. Native
+    // Slices `list` results without leaking keys that are not returned. Native
     // GCS pageToken paging is a follow-up.
     pub fn listPaginated(
         self: *FileStoreGCS,
@@ -280,7 +280,7 @@ pub const FileStoreGCS = struct {
     };
 };
 
-/// URI-encodes a key for use in a URL path, preserving `/` and the unreserved set.
+/// URI-encodes `path` for a URL path. Preserves `/` and the unreserved set.
 fn encodePath(allocator: std.mem.Allocator, path: []const u8) ![]const u8 {
     var out = std.array_list.Managed(u8).init(allocator);
     errdefer out.deinit();

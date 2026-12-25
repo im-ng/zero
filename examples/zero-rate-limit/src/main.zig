@@ -15,10 +15,10 @@ pub fn main(init: std.process.Init) !void {
 
     const app = try App.new(allocator, init.io, init.environ_map);
 
-    // The rate limiter is middleware wired automatically by the HTTP server. There
-    // is nothing to register in code: set RATE_LIMIT_* env keys and the limiter
-    // guards every route. This app exists so you can drive it with curl and watch
-    // the 200 -> 429 -> Retry-After behavior change as you edit config.
+    // The rate limiter is middleware wired automatically by the HTTP server.
+    // There is nothing to register in code: set RATE_LIMIT_* env keys and the
+    // limiter guards every route. This app lets you drive it with curl and see
+    // 200 -> 429 -> Retry-After as you edit config.
     //
     // Memory store (default), limit 3 per 10s window:
     //   RATE_LIMIT_ENABLE=true

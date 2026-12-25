@@ -28,8 +28,8 @@ pub fn main(init: std.process.Init) !void {
 
     const app = try App.new(allocator, init.io, init.environ_map);
 
-    // Run the per-dialect migrations. Only the migration whose `.dialect` matches
-    // the active DB_DIALECT is applied; the rest are skipped.
+    // Run the per-dialect migrations. The runner applies only the migration
+    // whose `.dialect` matches the active DB_DIALECT and skips the rest.
     try migrations.all(app);
     try app.runMigrations();
 
@@ -102,8 +102,8 @@ pub fn createUser(ctx: *Context) !void {
         return;
     };
 
-    // Derive the next id in-app; works uniformly across SQLite/DuckDB/Postgres
-    // (SERIAL/AUTOINCREMENT ignored) and ClickHouse (no AUTO_INCREMENT).
+    // Derive the next id in the application. This works for SQLite, DuckDB,
+    // Postgres (SERIAL/AUTOINCREMENT ignored), and ClickHouse (no AUTO_INCREMENT).
     const next = blk: {
         const row = (try ctx.SQL.queryRow(ctx, NextId, "SELECT COALESCE(MAX(id),0)+1 AS id FROM users", .{})) orelse NextId{ .id = 1 };
         break :blk row.id;

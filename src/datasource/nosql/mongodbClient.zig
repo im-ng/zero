@@ -6,21 +6,21 @@ const Io = std.Io;
 const net = Io.net;
 const crypto = std.crypto;
 
-/// Pure-Zig MongoDB wire client (no C driver). Speaks the `OP_MSG` wire protocol
-/// (opcode 2013) over `std.Io.net`, with optional TLS layered via the system
-/// OpenSSL library (`src/tls/openssl.zig`). Zig's `crypto.tls` ClientHello is
-/// rejected by OpenSSL 3.x servers (MongoDB 8), so we wrap OpenSSL and feed its
-/// `std.Io` reader/writer interfaces to the wire code. Auth is `SCRAM-SHA-256`.
-/// Targets MongoDB 5.0+ (OP_MSG only); no OP_QUERY handshake, no OP_COMPRESSED.
+/// Pure-Zig MongoDB wire client with no C driver. Speaks `OP_MSG` (opcode 2013)
+/// over `std.Io.net`, with optional TLS through the system OpenSSL library
+/// (`src/tls/openssl.zig`). OpenSSL 3.x servers (MongoDB 8) reject Zig's
+/// `crypto.tls` ClientHello, so this client wraps OpenSSL and feeds its
+/// `std.Io` reader and writer interfaces to the wire code. Auth is
+/// `SCRAM-SHA-256`. Supports MongoDB 5.0+ only: no OP_QUERY handshake and no
+/// OP_COMPRESSED.
 pub const Connection = struct {
     allocator: std.mem.Allocator,
     stream: net.Stream,
     stream_reader: net.Stream.Reader,
     stream_writer: net.Stream.Writer,
-    /// When TLS is enabled, the Mongo wire protocol is read/written through
-    /// this OpenSSL-backed `TlsStream` instead of the raw stream. `reader`/
-    /// `writer` always point at the active layer (raw stream before the
-    /// handshake, TLS after).
+    /// When TLS is enabled, the wire protocol runs through this OpenSSL-backed
+    /// `TlsStream` instead of the raw stream. `reader` and `writer` always
+    /// point at the active layer: raw stream before the handshake, TLS after.
     tls: ?tlso.TlsStream = null,
     tls_cert_file: ?[]const u8 = null,
     tls_key_file: ?[]const u8 = null,
@@ -48,8 +48,8 @@ pub const Connection = struct {
     const read_buffer_size = 1 << 16;
     const write_buffer_size = 1 << 16;
 
-    // Async-aware: `lock` suspends the Io task while contended instead of
-    // spinning the CPU across the network round-trip the lock guards.
+    // Async-aware: `lock` suspends the Io task on contention instead of spinning
+    // the CPU across the network round-trip that the lock guards.
     fn lock(self: *Connection) void {
         self.mutex.lockUncancelable(utils.io);
     }
@@ -191,7 +191,7 @@ pub const Connection = struct {
                 .verify = self.tls_verify,
                 .ca_path = self.tls_ca_path,
                 .server_name = if (self.tls_server_name) |sn| sn else host,
-                // Preserve the pre-`identity`-flag behavior: verified
+                // Preserve the previous `identity`-flag behavior: verified
                 // connections also match the server name host.
                 .identity = self.tls_verify,
                 .cert_file = self.tls_cert_file,
@@ -298,7 +298,7 @@ pub const Connection = struct {
         const resp2 = try self.runOpMsg(sasl_continue);
         defer self.allocator.free(resp2);
 
-        // A successful saslContinue replies with `ok: 1` and `done: true`.
+        // A successful saslContinue reply has `ok: 1` and `done: true`.
         const resp2_ok = bsonFind(resp2, "ok") orelse return error.MongoAuthFailed;
         const ok_val: bool = switch (resp2_ok) {
             .double => |x| x == 1.0,
@@ -319,8 +319,8 @@ pub const Connection = struct {
         }
     }
 
-    /// Run a MongoDB command `cmd_json` (a JSON document) against `db` and return
-    /// the reply as a JSON string owned by `alloc`. Caller frees.
+    /// Run a MongoDB command `cmd_json` (a JSON document) against `db`. Return
+    /// the reply as a JSON string owned by `alloc`; the caller frees it.
     pub fn runCommand(self: *Connection, alloc: std.mem.Allocator, db: []const u8, cmd_json: []const u8) ![]u8 {
         self.lock();
         defer self.unlock();
@@ -335,8 +335,8 @@ pub const Connection = struct {
         for (parsed.value.object.keys(), parsed.value.object.values()) |k, v| {
             try appendJsonField(&list, self.allocator, k, v);
         }
-        // `$db` is a metadata field; MongoDB requires the command name to be
-        // the document's first field, so append it after the command fields.
+        // MongoDB requires the command name as the first field. Append the
+        // `$db` metadata field after the command fields.
         try bsonAppendString(&list, "$db", db);
         try bsonFinish(&list);
         const body = try list.toOwnedSlice();
@@ -355,12 +355,12 @@ pub const Connection = struct {
         std.mem.writeInt(u32, header[4..8], self.request_id, .little);
         self.request_id +%= 1;
         std.mem.writeInt(u32, header[8..12], 0, .little); // responseTo
-        std.mem.writeInt(u32, header[12..16], 2013, .little); // OP_MSG
+        std.mem.writeInt(u32, header[12..16], 2013, .little); // OP_MSG opcode
         try writer.writeAll(&header);
 
-        var flag_bits: [4]u8 = @splat(0); // flagBits = 0, no checksum
+        var flag_bits: [4]u8 = @splat(0); // flagBits = 0: no checksum
         try writer.writeAll(&flag_bits);
-        var kind: [1]u8 = .{0}; // section kind 0 (body)
+        var kind: [1]u8 = .{0}; // Section kind 0: body
         try writer.writeAll(&kind);
         try writer.writeAll(body_bson);
         try writer.flush();
@@ -373,9 +373,9 @@ pub const Connection = struct {
         const raw = try self.allocator.alloc(u8, remaining);
         errdefer self.allocator.free(raw);
         try reader.readSliceAll(raw);
-        // raw = flagBits(4) + section kind(1) + document (+ optional 4-byte
-        // checksum when flagBits bit 0 is set). Strip the framing so callers
-        // receive the bare BSON document.
+        // raw = flagBits(4) + section kind(1) + document, plus an optional
+        // 4-byte checksum when flagBits bit 0 is set. Strip the framing so
+        // callers receive the bare BSON document.
         if (remaining < 5) return error.MongoProtocolError;
         const resp_flag_bits = std.mem.readInt(u32, raw[0..4], .little);
         const doc_start: usize = 5;
@@ -408,18 +408,16 @@ fn b64Encode(alloc: std.mem.Allocator, src: []const u8) ![]u8 {
     return buf;
 }
 
-// ===================== BSON =====================
-
 fn bsonStart(list: *std.array_list.Managed(u8)) !void {
-    // reserve 4-byte length prefix at the start of the buffer
+    // Reserve the 4-byte length prefix at the start of the buffer.
     try list.appendNTimes(0, 4);
 }
 
 fn bsonFinish(list: *std.array_list.Managed(u8)) !void {
-    // BSON length includes the 4-byte prefix and the trailing terminator.
+    // The BSON length includes the 4-byte prefix and the trailing terminator.
     const len: u32 = @intCast(list.items.len + 1);
     std.mem.writeInt(u32, list.items[0..4], len, .little);
-    try list.append(0x00); // terminator
+    try list.append(0x00); // Terminator
 }
 
 fn bsonAppendInt32(list: *std.array_list.Managed(u8), name: []const u8, v: i32) !void {
@@ -498,8 +496,6 @@ fn bsonAppendArray(list: *std.array_list.Managed(u8), name: []const u8, doc: []c
     try list.appendSlice(doc);
 }
 
-// ===================== JSON -> BSON =====================
-
 fn jsonToBson(alloc: std.mem.Allocator, json_str: []const u8) ![]u8 {
     var list = std.array_list.Managed(u8).init(alloc);
     errdefer list.deinit();
@@ -565,7 +561,7 @@ fn appendJsonField(list: *std.array_list.Managed(u8), alloc: std.mem.Allocator, 
         .bool => |b| try bsonAppendBool(list, name, b),
         .null => try bsonAppendNull(list, name),
         .object => |obj| {
-            // Special forms: {"$oid":"hex"} -> ObjectId
+            // Special form: {"$oid":"hex"} becomes an ObjectId.
             if (obj.get("$oid")) |oid_val| {
                 if (oid_val == .string) {
                     const bytes = try hexDecode(alloc, oid_val.string);
@@ -613,8 +609,6 @@ fn hexVal(c: u8) ?u8 {
     };
 }
 
-// ===================== BSON -> JSON =====================
-
 const BsonValue = union(enum) {
     double: f64,
     string: []const u8,
@@ -629,20 +623,19 @@ const BsonValue = union(enum) {
     int64: i64,
 };
 
-/// Find a top-level field by name in a BSON document. Returned slices point
-/// into `doc`; the caller must use them before `doc` is freed.
+/// Find a top-level field by name in a BSON document. The returned slices
+/// point into `doc`; use them before `doc` is freed.
 fn bsonFind(doc: []const u8, name: []const u8) ?BsonValue {
     if (doc.len < 5) return null;
-    var pos: usize = 4; // skip length prefix
+    var pos: usize = 4; // Skip the length prefix.
     while (pos < doc.len) {
         const t = doc[pos];
         if (t == 0x00) break;
         pos += 1;
-        // name (cstring)
         const name_start = pos;
         while (pos < doc.len and doc[pos] != 0) : (pos += 1) {}
         const field_name = doc[name_start..pos];
-        pos += 1; // skip nul
+        pos += 1; // Skip the NUL terminator.
         const res = readBsonValueAt(doc, &pos, t) catch return null;
         if (std.mem.eql(u8, field_name, name)) return res;
     }
@@ -651,34 +644,34 @@ fn bsonFind(doc: []const u8, name: []const u8) ?BsonValue {
 
 fn readBsonValueAt(doc: []const u8, pos: *usize, t: u8) !BsonValue {
     switch (t) {
-        0x01 => { // double
+        0x01 => { // Double
             const v = std.mem.readInt(u64, doc[pos.*..][0..8], .little);
             pos.* += 8;
             return .{ .double = @bitCast(v) };
         },
-        0x02 => { // string
+        0x02 => { // String
             const len = std.mem.readInt(i32, doc[pos.*..][0..4], .little);
             pos.* += 4;
             const s = doc[pos.* .. pos.* + @as(usize, @intCast(len - 1))];
             pos.* += @as(usize, @intCast(len));
             return .{ .string = s };
         },
-        0x03 => { // document
+        0x03 => { // Document
             const len = std.mem.readInt(i32, doc[pos.*..][0..4], .little);
             const d = doc[pos.* .. pos.* + @as(usize, @intCast(len))];
             pos.* += @as(usize, @intCast(len));
             return .{ .document = d };
         },
-        0x04 => { // array (encoded as document)
+        0x04 => { // Array, encoded as a document
             const len = std.mem.readInt(i32, doc[pos.*..][0..4], .little);
             const d = doc[pos.* .. pos.* + @as(usize, @intCast(len))];
             pos.* += @as(usize, @intCast(len));
             return .{ .array = d };
         },
-        0x05 => { // binary
+        0x05 => { // Binary
             const len = std.mem.readInt(i32, doc[pos.*..][0..4], .little);
             pos.* += 4;
-            pos.* += 1; // subtype
+            pos.* += 1; // Subtype
             const b = doc[pos.* .. pos.* + @as(usize, @intCast(len))];
             pos.* += @as(usize, @intCast(len));
             return .{ .binary = b };
@@ -688,23 +681,23 @@ fn readBsonValueAt(doc: []const u8, pos: *usize, t: u8) !BsonValue {
             pos.* += 12;
             return .{ .object_id = b };
         },
-        0x08 => { // bool
+        0x08 => { // Bool
             const b = doc[pos.*] != 0;
             pos.* += 1;
             return .{ .boolean = b };
         },
-        0x09 => { // datetime
+        0x09 => { // Datetime
             const v = std.mem.readInt(i64, doc[pos.*..][0..8], .little);
             pos.* += 8;
             return .{ .datetime = v };
         },
         0x0A => return .{ .null = {} },
-        0x10 => { // int32
+        0x10 => { // Int32
             const v = std.mem.readInt(i32, doc[pos.*..][0..4], .little);
             pos.* += 4;
             return .{ .int32 = v };
         },
-        0x12 => { // int64
+        0x12 => { // Int64
             const v = std.mem.readInt(i64, doc[pos.*..][0..8], .little);
             pos.* += 8;
             return .{ .int64 = v };
@@ -819,8 +812,6 @@ fn writeJsonString(list: *std.array_list.Managed(u8), s: []const u8) BsonJsonErr
     try list.append('"');
 }
 
-// ===================== SCRAM command builders =====================
-
 fn buildSaslStart(alloc: std.mem.Allocator, client_first: []const u8, auth_source: []const u8) ![]u8 {
     var list = std.array_list.Managed(u8).init(alloc);
     errdefer list.deinit();
@@ -852,49 +843,3 @@ fn buildSaslContinue(alloc: std.mem.Allocator, conversation_id: i32, client_fina
     try bsonFinish(&list);
     return try list.toOwnedSlice();
 }
-
-// ===================== Tests =====================
-// These tests breaks the kcov coverage, investigate further
-// test "mongodb bson<->json roundtrip and field lookup" {
-//     const a = std.testing.allocator;
-//     const bson = try jsonToBson(a, "{\"a\":1,\"big\":9223372036854775807,\"b\":\"hi\",\"flag\":true,\"arr\":[1,2,3],\"n\":null}");
-//     defer a.free(bson);
-
-//     const a_v = bsonFind(bson, "a") orelse return error.TestExpected;
-//     try std.testing.expect(a_v ==.int32 and a_v.int32 == 1);
-//     const big_v = bsonFind(bson, "big") orelse return error.TestExpected;
-//     try std.testing.expect(big_v ==.int64 and big_v.int64 == 9223372036854775807);
-//     const b_v = bsonFind(bson, "b") orelse return error.TestExpected;
-//     try std.testing.expect(b_v ==.string and std.mem.eql(u8, b_v.string, "hi"));
-//     const flag_v = bsonFind(bson, "flag") orelse return error.TestExpected;
-//     try std.testing.expect(flag_v ==.boolean and flag_v.boolean);
-//     const n_v = bsonFind(bson, "n") orelse return error.TestExpected;
-//     try std.testing.expect(n_v ==.null);
-
-//     const json = try bsonToJson(a, bson);
-//     defer a.free(json);
-//     try std.testing.expect(std.mem.indexOf(u8, json, "\"b\":\"hi\"") != null);
-//     try std.testing.expect(std.mem.indexOf(u8, json, "\"arr\":[1,2,3]") != null);
-//     try std.testing.expect(std.mem.indexOf(u8, json, "\"big\":9223372036854775807") != null);
-// }
-
-// test "mongodb $oid encodes to ObjectId" {
-//     const a = std.testing.allocator;
-//     const bson = try jsonToBson(a, "{\"_id\":{\"$oid\":\"507f1f77bcf86cd799439011\"}}");
-//     defer a.free(bson);
-//     const id = bsonFind(bson, "_id") orelse return error.TestExpected;
-//     try std.testing.expect(id ==.object_id and id.object_id.len == 12);
-// }
-
-// test "mongodb saslStart command is well-formed BSON" {
-//     const a = std.testing.allocator;
-//     const cmd = try buildSaslStart(a, "n,,n=user,r=abc", "admin");
-//     defer a.free(cmd);
-//     // length prefix must match the buffer
-//     const len = std.mem.readInt(u32, cmd[0..4],.little);
-//     try std.testing.expect(len == cmd.len);
-//     try std.testing.expect(bsonFind(cmd, "saslStart") != null);
-//     try std.testing.expect(bsonFind(cmd, "mechanism") != null);
-//     try std.testing.expect(bsonFind(cmd, "payload") != null);
-//     try std.testing.expect(bsonFind(cmd, "$db") != null);
-// }

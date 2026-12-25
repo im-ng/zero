@@ -5,10 +5,10 @@ const utils = root.utils;
 const constants = root.constants;
 const sigv4 = @import("../utils/sigv4.zig");
 
-/// S3-compatible object store (MinIO / R2 / Spaces / B2 / AWS S3).
-/// Requests are signed with AWS Signature Version 4 over the existing `zul`
-/// HTTP client. Object keys map directly to S3 keys under `bucket`:
-/// `create(ctx, "avatars/1.png",...)` -> `PUT /<bucket>/avatars/1.png`.
+/// S3-compatible object store (MinIO, R2, Spaces, B2, AWS S3). Requests use AWS
+/// Signature Version 4 over the existing `zul` HTTP client. Object keys map
+/// directly to S3 keys under `bucket`: `create(ctx, "avatars/1.png", ...)` sends
+/// `PUT /<bucket>/avatars/1.png`.
 pub const FileStoreS3 = struct {
     allocator: std.mem.Allocator,
     endpoint: []const u8,
@@ -19,10 +19,10 @@ pub const FileStoreS3 = struct {
     secret_key: []const u8,
     max_bytes: usize = constants.DEFAULT_FILESTORE_MAX_BYTES_S3,
 
-    /// A signed (name, value) header participating in the SigV4 signature.
+    /// A signed (name, value) header that participates in the SigV4 signature.
     pub const Header = sigv4.Header;
 
-    /// Builds an S3 store from env config:
+    /// Build an S3 store from env config:
     ///   S3_ENDPOINT (optional; default https://s3.<region>.amazonaws.com)
     ///   S3_REGION   (default us-east-1)
     ///   S3_BUCKET   (required)
@@ -54,16 +54,15 @@ pub const FileStoreS3 = struct {
         return self;
     }
 
-    /// Builds a Supabase Storage store reusing the S3-compatible transport (the
-    /// Supabase Storage API exposes an S3-compatible surface at
-    /// `https://<project>.supabase.co/storage/v1/s3`). Reads:
+    /// Build a Supabase Storage store over the S3-compatible transport at
+    /// `https://<project>.supabase.co/storage/v1/s3`. Read:
     ///   SUPABASE_STORAGE_PROJECT   (project ref; host becomes db.<ref>.supabase.co)
     ///   SUPABASE_STORAGE_ENDPOINT  (optional; overrides the default project host)
     ///   SUPABASE_STORAGE_REGION    (default us-east-1, required by SigV4 scope)
     ///   SUPABASE_STORAGE_BUCKET    (required)
     ///   SUPABASE_STORAGE_ACCESS_KEY / SUPABASE_STORAGE_SECRET_KEY (required)
-    /// The S3 access key + secret are the "S3 Access Keys" shown in the Supabase
-    /// Storage settings panel (not the anon/service-role JWTs).
+    /// The S3 access key and secret are the "S3 Access Keys" in the Storage
+    /// settings panel, not the anon or service-role JWTs.
     pub fn openSupabase(allocator: std.mem.Allocator, container: *root.container) !*FileStoreS3 {
         const bucket = container.config.getOrDefault("SUPABASE_STORAGE_BUCKET", "");
         const access_key = container.config.getOrDefault("SUPABASE_STORAGE_ACCESS_KEY", "");
@@ -99,7 +98,7 @@ pub const FileStoreS3 = struct {
         return self;
     }
 
-    /// Frees the S3 client and all owned config strings allocated in `open`.
+    /// Free the S3 client and all config strings allocated in `open`.
     pub fn deinit(self: *FileStoreS3) void {
         const allocator = self.allocator;
         allocator.free(self.endpoint);
@@ -176,7 +175,7 @@ pub const FileStoreS3 = struct {
         try req.header("x-amz-date", h.amz_date);
         try req.header("x-amz-content-sha256", h.content_sha256);
         try req.header("authorization", h.authorization);
-        // Preserve a content type derived from the key; otherwise S3 serves the
+        // Preserve a content type derived from the key. Otherwise S3 serves the
         // object as application/octet-stream and inline viewers fall back to
         // sniffing.
         try req.header("content-type", mimeForExt(key));
@@ -186,9 +185,9 @@ pub const FileStoreS3 = struct {
         if (res.status < 200 or res.status > 299) return error.S3PutFailed;
     }
 
-    // Map a storage key's extension to a safe content type. Anything unknown is
-    // forced to octet-stream rather than sniffed, so a stored HTML/SVG upload
-    // can never be served with an executable type.
+    // Map a storage key extension to a safe content type. Unknown extensions
+    // become octet-stream rather than sniffed content, so a stored HTML or SVG
+    // upload can never be served with an executable type.
     fn mimeForExt(key: []const u8) []const u8 {
         const ext = std.fs.path.extension(key);
         if (ext.len == 0) return "application/octet-stream";
@@ -317,7 +316,7 @@ pub const FileStoreS3 = struct {
             ctx.allocator.free(body);
         }
 
-        // S3 list returns an XML <Contents> element per object; pull <Key> values.
+        // S3 list returns one XML `<Contents>` element per object. Extract each `<Key>`.
         var out = std.array_list.Managed([]const u8).init(ctx.allocator);
         errdefer {
             for (out.items) |k| {
@@ -337,8 +336,7 @@ pub const FileStoreS3 = struct {
     }
 
     // Paginate over `list` results. Native S3 continuation-token paging is a
-    // follow-up; here we page the already-fetched set without leaking the
-    // non-returned keys.
+    // follow-up; this pages the fetched set without leaking non-returned keys.
     pub fn listPaginated(
         self: *FileStoreS3,
         ctx: *root.Context,

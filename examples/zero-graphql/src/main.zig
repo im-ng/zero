@@ -6,7 +6,6 @@ const Context = zero.Context;
 const migrate = zero.migrate;
 const utils = zero.utils;
 
-// ---- Domain model ----
 // Struct fields map 1:1 to Postgres columns for the pg Mapper.
 const User = struct {
     id: i64,
@@ -14,9 +13,8 @@ const User = struct {
     email: ?[]const u8,
 };
 
-// ---- GraphQL types (resolver structs) ----
-// Constant fields are returned as-is; function fields are invoked as
-// resolvers with the signature `fn(*Context, Args) !Return`.
+// GraphQL resolver structs. Constant fields are returned as-is. Function
+// fields are invoked as resolvers with the signature `fn(*Context, Args) !Return`.
 const Query = struct {
     users: *const fn (*Context, void) anyerror![]User,
     user: *const fn (*Context, UserArgs) anyerror!?User,
@@ -47,8 +45,6 @@ const DeleteUserArgs = struct {
     id: i64,
 };
 
-// ---- Resolvers (db-backed) ----
-
 fn usersResolver(ctx: *Context, _: void) anyerror![]User {
     return try ctx.SQL.queryRows(ctx, User, "SELECT id, name, email FROM users ORDER BY id", .{});
 }
@@ -58,15 +54,15 @@ fn userResolver(ctx: *Context, args: UserArgs) anyerror!?User {
 }
 
 fn createUserResolver(ctx: *Context, args: CreateUserArgs) anyerror!User {
-    // INSERT... RETURNING returns the row, which we map straight back to User.
+    // INSERT ... RETURNING returns the row, which maps straight back to User.
     return (try ctx.SQL.queryRow(ctx, User,
         \\INSERT INTO users (name, email) VALUES ($1, $2) RETURNING id, name, email
     , .{ args.name, args.email })).?;
 }
 
 fn updateUserResolver(ctx: *Context, args: UpdateUserArgs) anyerror!?User {
-    // Partial update: only set the fields that were actually provided. The
-    // query strings are comptime-known, so we branch over the runtime optionals.
+    // Partial update: set only the fields that were provided. The query
+    // strings are comptime-known, so branch over the runtime optionals.
     if (args.name != null and args.email != null) {
         _ = try ctx.SQL.exec(ctx, "UPDATE users SET name = $1, email = $2 WHERE id = $3", .{ args.name.?, args.email.?, args.id });
     } else if (args.name != null) {
@@ -78,16 +74,14 @@ fn updateUserResolver(ctx: *Context, args: UpdateUserArgs) anyerror!?User {
 }
 
 fn deleteUserResolver(ctx: *Context, args: DeleteUserArgs) anyerror!bool {
-    // Map via the full User shape (pgz maps columns positionally, so the
-    // SELECT must cover every struct field).
+    // Map through the full User shape. pgz maps columns positionally, so the
+    // SELECT must cover every struct field.
     if ((try ctx.SQL.queryRow(ctx, User, "SELECT id, name, email FROM users WHERE id = $1", .{args.id})) == null) {
         return false;
     }
     _ = try ctx.SQL.exec(ctx, "DELETE FROM users WHERE id = $1", .{args.id});
     return true;
 }
-
-// ---- Migration: create the users table ----
 
 pub fn createUsersTable(c: *Context) anyerror!void {
     _ = try c.SQL.exec(c,
@@ -128,10 +122,10 @@ pub fn main(init: std.process.Init) !void {
 
     try app.get("/", index);
 
-    // Register the migration and run it explicitly (app.run() does not
-    // auto-run migrations; re-runs are skipped via the zero_migrations table).
+    // Register the migration and run it explicitly. `app.run()` does not
+    // auto-run migrations; skipped re-runs go through the zero_migrations table.
     // `allocPrint` returns a correctly-sized, freeable buffer (unlike the util's
-    // `toStringFromInt`, which hands back an unfreeable 256-byte subslice).
+    // `toStringFromInt`, which returns an unfreeable 256-byte subslice).
     // `addMigration` copies the key into its registry, so free it right after.
     const key = try std.fmt.allocPrint(app.container.allocator, "{d}", .{createUsersMigration.migrationNumber});
     try app.addMigration(key, createUsersMigration);
@@ -144,7 +138,7 @@ pub fn main(init: std.process.Init) !void {
 
     try app.run();
 
-    // Bail out if leak detected on load test
+    // Bail out if a leak is detected on load test.
     if (gpa.detectLeaks() > 0) {
         std.process.exit(1);
     }

@@ -12,9 +12,10 @@ pub const Message = struct {
 };
 
 /// GCP Pub/Sub backend over the REST API, authenticated with an OAuth2 bearer
-/// token (fetched via the shared `gcp_oauth` client-credentials helper).
-/// `publish` posts to `topics/<topic>:publish`
-/// `subscribe` spawns a polling pull loop that dispatches each message and acknowledges it.
+/// token from the shared `gcp_oauth` client-credentials helper.
+/// `publish` posts to `topics/<topic>:publish`.
+/// `subscribe` starts a polling pull loop that dispatches each message and
+/// acknowledges it.
 pub const GCP = struct {
     allocator: std.mem.Allocator,
     container: ?*root.container = null,
@@ -27,13 +28,13 @@ pub const GCP = struct {
     access_token_override: []const u8,
     token: ?[]const u8 = null,
     token_expires_at_ns: i128 = 0,
-    // Serializes token refresh so concurrent publish/subscribe/poll threads can't
-    // free-and-replace `token` underneath each other.
+    // Serializes token refresh so concurrent publish/subscribe/poll threads
+    // cannot free and replace `token` underneath each other.
     token_mutex: std.Io.Mutex = .init,
     subscription: []const u8,
     subscribers: std.array_list.Managed(Subscriber),
     running: std.atomic.Value(bool),
-    // Consumer thread handle; null until `subscribe` spawns it
+    // Consumer thread handle. Null until `subscribe` starts it.
     thread: ?std.Thread = null,
 
     const Subscriber = struct {
@@ -41,8 +42,8 @@ pub const GCP = struct {
         hook: *const fn (*root.Context) anyerror!void,
     };
 
-    /// Explicit builder (used by tests and `create`). `container` stays null
-    /// here; `subscribe` requires a live container for the polling loop.
+    /// Explicit builder for tests and `create`. `container` stays null here;
+    /// `subscribe` needs a live container for the polling loop.
     pub fn init(
         allocator: std.mem.Allocator,
         opts: struct {
@@ -96,8 +97,7 @@ pub const GCP = struct {
     }
 
     pub fn deinit(self: *GCP) void {
-        // Stop the polling loop and join its thread before freeing any state it
-        // touches
+        // Stop the polling loop and join its thread before freeing state it uses.
         self.running.store(false, .release);
         if (self.thread) |t| {
             t.join();
@@ -144,8 +144,8 @@ pub const GCP = struct {
         if (self.token) |old| {
             self.allocator.free(old);
         }
-        // Refresh 30s before the real `expires_in` lapses (previously a
-        // hardcoded 3600s with the actual `expires_in` ignored).
+        // Refresh 30s before the real `expires_in` lapses. A previous version
+        // hardcoded 3600s and ignored the actual `expires_in`.
         self.token_expires_at_ns = utils.nowMonotonic().nanoseconds +
             @as(i128, tok.expires_in) * 1_000_000_000 - 30_000_000_000;
         self.token = tok.access_token;
@@ -154,7 +154,7 @@ pub const GCP = struct {
 
     pub fn publish(self: *GCP, subject: []const u8, payload: []const u8) !void {
         const token = try self.ensureToken();
-        // subject is the topic name; build the publish URL.
+        // `subject` is the topic name; build the publish URL.
         var arena = std.heap.ArenaAllocator.init(self.allocator);
         defer arena.deinit();
         const a = arena.allocator();
@@ -232,9 +232,9 @@ pub const GCP = struct {
             for (self.subscribers.items) |sub| {
                 var m = Message{ .context = undefined, .subject = sub.topic, .payload = dec };
                 const union_msg: root.pubsubInterface.Message = .{ .gcp = &m };
-                // Only ACK once every subscriber hook has handled the message.
-                // On failure we leave it so GCP redelivers / applies its native
-                // dead-letter subscription instead of dropping it.
+                // Acknowledge only after every subscriber hook handles the
+                // message. On failure, leave it so GCP redelivers it or applies
+                // its native dead-letter subscription instead of dropping it.
                 if (dispatch.runHook(self.container.?, sub.hook, union_msg) == .handled) {
                     self.acknowledge(token, rm.ackId) catch {};
                 }

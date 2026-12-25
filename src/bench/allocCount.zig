@@ -1,17 +1,15 @@
 const std = @import("std");
 const utils = @import("zero").utils;
 
-/// A byte-counting allocator that wraps any backing allocator and records total
-/// allocated / freed bytes plus a per-call-site breakdown.
-/// It tracks the *true* allocation size per pointer (via a map), because some
-/// helpers (e.g. utils.timestampz) alloc a buffer and return a truncated slice;
-/// the real backing allocator frees the whole block by header, so counting freed
-/// bytes by `buf.len` would under-count and false-positive a leak.
-/// `free` is a no-op for pointers it never allocated (e.g. the stack-resident
-/// `Context` that `Context.deinit` forwards to `allocator.destroy`), so the
-/// counter can be dropped in as a request arena without crashing on the
-/// framework's arena-style lifecycle. `reset` bulk-frees everything still live
-/// (proving full reclaim after a request) while keeping aggregate counters.
+/// Byte-counting allocator. Wraps a backing allocator and records allocated and
+/// freed bytes, plus a per-call-site breakdown. Tracks the true allocation size
+/// per pointer in a map, because helpers like `utils.timestampz` return a
+/// truncated slice while the backing allocator frees the whole block by header;
+/// counting freed bytes by `buf.len` would report a false leak. `free` ignores
+/// pointers it did not allocate, such as the stack-resident `Context` that
+/// `Context.deinit` passes to `allocator.destroy`, so the counter can replace a
+/// request arena without crashing. `reset` frees all live allocations and keeps
+/// aggregate counters.
 pub const CountingAllocator = struct {
     pub const Live = struct { len: usize, alignment: std.mem.Alignment };
     pub const SiteStat = struct { count: u64, bytes: u64 };
@@ -24,20 +22,19 @@ pub const CountingAllocator = struct {
     alloc_count: u64 = 0,
     free_count: u64 = 0,
     high_water: u64 = 0,
-    /// Summed time spent inside the backing allocator's `rawAlloc` (calibrated
-    /// to subtract clock-read overhead). Measures request-path allocation cost.
+    /// Total time in the backing allocator's `rawAlloc`, in nanoseconds.
+    /// Subtracts clock-read overhead. Measures request-path allocation cost.
     total_alloc_time_ns: u64 = 0,
-    /// Measured cost of a `nowNs` round-trip; subtracted from each timed region.
+    /// Measured `monotonicNs` round-trip cost in nanoseconds, subtracted per region.
     timer_overhead_ns: u64 = 0,
 
     pub fn init(backing: std.mem.Allocator) CountingAllocator {
         return initBk(backing, backing);
     }
 
-    /// Like `init`, but the allocator's own bookkeeping maps (`sizes`/`by_site`)
-    /// are allocated on `bookkeeping` instead of `backing`. This matters when the
-    /// measured `backing` is a transient arena that gets torn down before the
-    /// report is read — the maps must outlive it.
+    /// Like `init`, but allocates the `sizes` and `by_site` maps on `bookkeeping`.
+    /// Use this when measured `backing` is a transient arena torn down before the
+    /// report; the maps must outlive it.
     pub fn initBk(backing: std.mem.Allocator, bookkeeping: std.mem.Allocator) CountingAllocator {
         return .{
             .backing = backing,
@@ -46,16 +43,15 @@ pub const CountingAllocator = struct {
         };
     }
 
-    /// Monotonic clock (CLOCK_MONOTONIC) in nanoseconds, via the portable
-    /// std.Io.Timestamp (no platform-specific clock_gettime/timespec, so this
-    /// compiles on Linux and macOS).
+    /// Monotonic clock in nanoseconds from the portable `std.Io.Timestamp`, so it
+    /// compiles on Linux and macOS without a platform-specific clock call.
     pub fn monotonicNs() u64 {
         return @as(u64, @intCast(utils.nowMonotonic().nanoseconds));
     }
 
-    /// Measure the average `monotonicNs` round-trip cost so per-alloc timings can
-    /// subtract it. Two reads per sample; the calibration sum already reflects a
-    /// back-to-back pair, matching what `alloc` measures.
+    /// Measures average `monotonicNs` round-trip cost so per-alloc timings can
+    /// subtract it. Each sample takes two reads, matching the back-to-back pair
+    /// that `alloc` measures.
     pub fn calibrateTimer(self: *CountingAllocator) void {
         const n: u64 = 4000;
         var sum: u64 = 0;
@@ -106,7 +102,7 @@ pub const CountingAllocator = struct {
         const old: Live = self.sizes.get(key(buf.ptr)) orelse .{ .len = buf.len, .alignment = alignment };
         const ok = self.backing.rawResize(buf, alignment, new_len, ret_addr);
         if (ok) {
-            // backing freed `old` internally and allocated `new_len`.
+            // The backing allocator freed `old` internally and allocated `new_len`.
             _ = self.sizes.remove(key(buf.ptr));
             self.sizes.put(key(buf.ptr), .{ .len = new_len, .alignment = alignment }) catch {};
             self.total_freed += old.len;
@@ -117,9 +113,9 @@ pub const CountingAllocator = struct {
 
     fn free(ctx: *anyopaque, buf: []u8, _: std.mem.Alignment, ret_addr: usize) void {
         const self: *CountingAllocator = @ptrCast(@alignCast(ctx));
-        // Not one of our tracked allocations (e.g. the stack-resident `Context`
-        // that `Context.deinit` forwards to `allocator.destroy`): ignore it so
-        // we never forward a stack pointer to the backing allocator.
+        // Ignore pointers we did not allocate, such as the stack-resident
+        // `Context` that `Context.deinit` passes to `allocator.destroy`. Never
+        // forward a stack pointer to the backing allocator.
         const live = self.sizes.get(key(buf.ptr)) orelse return;
         _ = self.sizes.remove(key(buf.ptr));
         self.backing.rawFree(buf, live.alignment, ret_addr);
@@ -133,21 +129,20 @@ pub const CountingAllocator = struct {
         _ = alignment;
         _ = new_len;
         _ = ret_addr;
-        // Returning null tells the caller to fall back to alloc + copy + free,
-        // which routes through our alloc/free counters (so accounting stays
-        // correct). The validation paths never exercise remap.
+        // Return null to make the caller fall back to alloc + copy + free. Those
+        // paths go through our alloc/free counters, so accounting stays correct.
+        // The validation paths never call remap.
         return null;
     }
 
-    /// Bytes currently allocated and not yet freed.
+    /// Returns bytes allocated and not yet freed.
     pub fn outstanding(self: *const CountingAllocator) u64 {
         return self.total_allocated - self.total_freed;
     }
 
-    /// Bulk arena-style reset: frees every still-live allocation back to the
-    /// backing allocator so a probe can prove full reclaim. Aggregated counters
-    /// (alloc_count / total_allocated / by_site) are preserved so steady-state
-    /// per-request costs can be measured across many iterations.
+    /// Arena-style reset. Frees every live allocation back to the backing allocator
+    /// so a probe can prove full reclaim. Keeps aggregate counters (`alloc_count`,
+    /// `total_allocated`, `by_site`) to measure per-request cost across iterations.
     pub fn reset(self: *CountingAllocator) void {
         var it = self.sizes.iterator();
         while (it.next()) |e| {

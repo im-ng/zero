@@ -8,14 +8,14 @@ const httpz = zero.httpz;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 
-/// The byte-counting allocator (canonical definition in `allocCount.zig`). It
-/// records per-call counts/bytes and attributes every allocation to its
-/// call-site, so the probe can break the hot path down by source location.
+/// Byte-counting allocator from `allocCount.zig`. It records counts and bytes
+/// per call and attributes each allocation to its call site. The probe uses
+/// this data to break the hot path down by source location.
 pub const CountingAllocator = @import("allocCount.zig").CountingAllocator;
 
-/// Internal httpz types we need to hand-build a Request/Response without the
-/// (test-only) `httpz.testing` harness. Pulled off the public Request/Response
-/// field types so we don't depend on httpz's private module paths.
+/// Internal httpz types needed to build a Request and Response without the
+/// test-only `httpz.testing` harness. They come from public Request and
+/// Response fields, so this code does not depend on httpz private module paths.
 const HTTPConn = std.meta.Child(@TypeOf(@as(httpz.Request, undefined).conn));
 const Params = std.meta.Child(@TypeOf(@as(httpz.Request, undefined).params));
 const ReqAddress = @TypeOf(@as(httpz.Request, undefined).address);
@@ -25,26 +25,25 @@ const MultiFormKeyValue = std.meta.Child(@TypeOf(@as(httpz.Request, undefined).m
 const StringKeyValue = httpz.key_value.StringKeyValue;
 
 pub const ProbeOpts = struct {
-    /// Number of timed/measured requests driven through the handler.
+    /// Number of measured requests sent through the handler.
     iterations: usize = 5000,
-    /// Respond with `ctx.json(.{.message = "pong" })` instead of a static body,
-    /// so the probe also surfaces the JSON body-serialization cost.
+    /// Return a `ctx.json(.{ .message = "pong" })` response instead of a static
+    /// body, so the probe also measures JSON body serialization cost.
     json_body: bool = false,
-    /// Which allocator backs `req.arena` (approach b):
-    ///  - heap:     page allocator — real heap/mmap, an upper bound on cost
-    ///  - arena:    `std.heap.ArenaAllocator` — bump, like the production
-    ///              per-connection arena (the FallbackAllocator's fallback)
-    ///  - fallback: httpz's real `FallbackAllocator` (32 KB FBA -> Arena)
+    /// Allocator that backs `req.arena`:
+    ///  - `heap`: page allocator with real heap and mmap cost; an upper bound.
+    ///  - `arena`: `std.heap.ArenaAllocator` bump allocation, like the production
+    ///    per-connection arena (the fallback of `FallbackAllocator`).
+    ///  - `fallback`: httpz's real `FallbackAllocator` (32 KB FBA then Arena).
     backing: Backing = .heap,
 
     pub const Backing = enum { heap, arena, fallback };
 };
 
-/// Faithful copy of httpz's internal `FallbackAllocator` (httpz.zig:736): a 32 KB
-/// `FixedBufferAllocator` that falls back to an `ArenaAllocator`. This is exactly
-/// what production uses as the per-connection request arena, so the probe can
-/// measure production-accurate (bump) allocation timing instead of the page
-/// allocator's real-heap cost.
+/// Copy of httpz's internal `FallbackAllocator` (httpz.zig:736): a 32 KB
+/// `FixedBufferAllocator` that falls back to an `ArenaAllocator`. Production
+/// uses this as the per-connection request arena, so the probe can measure
+/// production-like bump allocation timing instead of page allocator heap cost.
 const FallbackAllocator = struct {
     fixed: Allocator,
     fallback: Allocator,
@@ -91,7 +90,7 @@ const FallbackAllocator = struct {
     }
 };
 
-/// One row of the per-call-site breakdown (averaged over all iterations).
+/// One row of the per-call-site breakdown, averaged over all iterations.
 pub const SiteLine = struct {
     name: []const u8,
     addr: usize,
@@ -104,15 +103,14 @@ pub const ProbeReport = struct {
     allocs_per_req: f64,
     bytes_per_req: f64,
     leaked_bytes: u64,
-    /// Total wall-clock time of the measured dispatch window, per request.
+    /// Wall-clock time of the measured dispatch window, per request.
     latency_per_req_ns: f64,
-    /// Time spent inside the backing allocator for request-path allocations,
-    /// per request (calibrated; see `CountingAllocator`).
+    /// Time spent in the backing allocator for request-path allocations, per
+    /// request. This value is calibrated; see `CountingAllocator`.
     alloc_time_per_req_ns: f64,
-    /// `latency - alloc_time`: pure execution cost of dispatch (no allocation),
-    /// i.e. the "dispatch logic only" number.
+    /// `latency - alloc_time`: pure dispatch execution cost without allocation.
     dispatch_only_per_req_ns: f64,
-    /// Which backing allocator was used (`heap` | `arena` | `fallback`).
+    /// Backing allocator used (`heap`, `arena`, or `fallback`).
     backing_kind: []const u8,
     json_body: bool,
     sites: []SiteLine,
@@ -127,9 +125,9 @@ fn pingJson(ctx: *Context) !void {
     try ctx.response.json(.{ .message = "pong" }, .{});
 }
 
-/// Minimal executor that runs the framework `Handler.dispatch` (the same method
-/// the httpz middleware chain invokes for a real request) so the probe audits
-/// the genuine request -> response hot path.
+/// Minimal executor for the framework `Handler.dispatch`. The httpz middleware
+/// chain calls the same method for a real request, so the probe audits the
+/// genuine request-to-response hot path.
 const Exec = struct {
     h: *zero.handler.Handler,
     action: *const fn (*Context) anyerror!void,
@@ -140,12 +138,10 @@ const Exec = struct {
     }
 };
 
-/// Known per-request allocation call-sites in this codebase, keyed by their
-/// steady-state allocation size (bytes). Zig 0.16 dropped
-/// `std.debug.getFunctionName`, so instead of resolving `ret_addr` at runtime we
-/// label each site by its verified size. Sizes are stable for the current code;
-/// if a site's size ever changes the hex `addr` (always emitted too) remains the
-/// authoritative identifier.
+/// Known per-request allocation call sites, keyed by steady-state size in
+/// bytes. Zig 0.16 removed `std.debug.getFunctionName`, so the probe labels
+/// each site by its verified size at runtime. If a size changes, the hex `addr`
+/// (always emitted) remains the authoritative identifier.
 const KnownSites = [_]struct { bytes: u64, label: []const u8 }{
     .{ .bytes = 36, .label = "tracz corr-id (mw/tracz.zig:24)" },
     .{ .bytes = 55, .label = "handler access-log (handler.zig:116, allocPrint)" },
@@ -168,18 +164,17 @@ fn resolveSite(allocator: Allocator, addr: usize, count: u64, bytes: u64, per_re
     return .{ .name = name, .addr = addr, .count = count, .bytes = bytes };
 }
 
-/// Allocate a fresh Request/Response pair whose `arena` points at `req_alloc`
-/// (the counting allocator under test). The whole request — parsing structures
-/// AND the framework hot path — is allocated on `req_alloc`, exactly as
-/// production parses a connection's request onto its arena. `conn` is a
-/// throwaway pointer: the framework never dereferences it during dispatch or
-/// `res.json`/`body` (only `write*` does, which the probe never calls).
+/// Allocate a fresh Request and Response pair with `arena` set to `req_alloc`,
+/// the counting allocator under test. All request memory, including parsing
+/// structures and framework hot-path data, comes from `req_alloc`. Production
+/// parses each connection request onto its arena in the same way. `conn` is a
+/// throwaway pointer: dispatch and `res.json` or `body` never dereference it.
+/// Only `write*` calls do, and the probe never calls them.
 fn buildReqRes(req_alloc: Allocator) !struct { *httpz.Request, *httpz.Response } {
-    // All scaffolding lives on `req_alloc` (the counting arena) so the request's
-    // entire per-request memory — parsing structures AND the framework hot path —
-    // is attributed to the same allocator. This is exactly how production behaves
-    // (the whole request is parsed onto the connection's arena), and it makes
-    // `latency - alloc_time` a clean "dispatch logic only" number.
+    // Put all scaffolding on `req_alloc`, the counting arena, so the probe
+    // attributes all per-request memory to one allocator. Production also parses
+    // the whole request onto the connection arena. This makes
+    // `latency - alloc_time` a clean dispatch-only value.
     const conn = try req_alloc.create(HTTPConn);
 
     const url_buf = try req_alloc.dupe(u8, "/ping");
@@ -237,17 +232,13 @@ fn buildReqRes(req_alloc: Allocator) !struct { *httpz.Request, *httpz.Response }
     return .{ rptr, sptr };
 }
 
-/// Boots a real `zero.App` (no servers started), registers `GET /ping`, and
-/// drives `iterations` requests through `Handler.dispatch` with a counting
-/// allocator substituted for `req.arena`. Returns the per-request allocation
-/// budget and a call-site breakdown.
-/// Two refinements versus a naive loop:
-///  - (a) the Request/Response scaffolding is allocated ON the counting arena
-///    (not the general heap), so its cost is attributed and `latency -
-///    alloc_time` is a clean "dispatch logic only" number.
-///  - (b) `req.arena` can be backed by the real httpz `FallbackAllocator`
-///    (32 KB FBA -> Arena) or a bare `ArenaAllocator`, to measure
-///    production-accurate bump-allocation timing instead of page-heap cost.
+/// Boot a real `zero.App` without starting servers. Register `GET /ping` and
+/// drive `iterations` requests through `Handler.dispatch` with a counting
+/// allocator as `req.arena`. Return the per-request allocation budget and a
+/// call-site breakdown. Scaffolding is allocated on the counting arena, so the
+/// probe attributes its cost and `latency - alloc_time` reflects dispatch
+/// only. `req.arena` can use the real httpz `FallbackAllocator` (32 KB FBA
+/// then Arena) or a bare `ArenaAllocator` to measure bump allocation timing.
 pub fn run(page: Allocator, io: Io, env: *std.process.Environ.Map, opts: ProbeOpts) !ProbeReport {
     const app = try App.new(page, io, env);
     app.log.logLevel = 99;
@@ -255,7 +246,7 @@ pub fn run(page: Allocator, io: Io, env: *std.process.Environ.Map, opts: ProbeOp
     const action: *const fn (*Context) anyerror!void = if (opts.json_body) pingJson else pingStatic;
     var handler: zero.handler.Handler = .{ .container = app.container, .max_concurrent = 0 };
 
-    // (b) selectable backing for req.arena.
+    // Select the backing allocator for `req.arena`.
     var arena_buf: [32 * 1024]u8 = undefined;
     var backing_arena = std.heap.ArenaAllocator.init(page);
     var fba = std.heap.FixedBufferAllocator.init(&arena_buf);
@@ -266,7 +257,7 @@ pub fn run(page: Allocator, io: Io, env: *std.process.Environ.Map, opts: ProbeOp
         .fallback => fallback.allocator(),
     };
 
-    // Warmup: amortize the one-time metric label-series allocation.
+    // Warm up to amortize the one-time metric label-series allocation.
     {
         var ca = CountingAllocator.initBk(backing, page);
         const req_alloc = ca.allocator();
@@ -279,11 +270,10 @@ pub fn run(page: Allocator, io: Io, env: *std.process.Environ.Map, opts: ProbeOp
         }
     }
 
-    // Fresh counter for the measured window so the budget reflects steady state.
-    // A fresh Request/Response is built each iteration (exactly as production
-    // does); its scaffolding is allocated on the counting arena (approach a) so
-    // the cost is attributed and `latency - alloc_time` is a clean dispatch-only
-    // number.
+    // Use a fresh counter for the measured window so the budget reflects steady
+    // state. Each iteration builds a fresh Request and Response, as production
+    // does. The counting arena holds their scaffolding, so its cost is attributed
+    // and `latency - alloc_time` reflects dispatch only.
     var ca = CountingAllocator.initBk(backing, page);
     ca.calibrateTimer();
     const req_alloc = ca.allocator();
@@ -298,8 +288,8 @@ pub fn run(page: Allocator, io: Io, env: *std.process.Environ.Map, opts: ProbeOp
     }
     const t_end = CountingAllocator.monotonicNs();
 
-    // Bulk-reclaim everything still live (proves the arena-equivalent reset
-    // returns all per-request memory). Anything left outstanding is a leak.
+    // Reclaim everything still live. This proves that an arena-equivalent reset
+    // returns all per-request memory. Any outstanding bytes are a leak.
     ca.reset();
     if (opts.backing != .heap) {
         backing_arena.deinit();
@@ -338,7 +328,7 @@ pub fn run(page: Allocator, io: Io, env: *std.process.Environ.Map, opts: ProbeOp
     };
 }
 
-/// Human-readable report to stderr/stdout.
+/// Print a human-readable report to standard error.
 pub fn printReport(rep: ProbeReport) void {
     const body_kind = if (rep.json_body) "json body (ctx.json)" else "static body";
     std.debug.print("\n=== alloc-probe: GET /ping -> pong ({s}) [backing={s}] ===\n", .{ body_kind, rep.backing_kind });
@@ -357,7 +347,7 @@ pub fn printReport(rep: ProbeReport) void {
     }
 }
 
-/// Machine-readable report (mirrors the bench report.json layout).
+/// Write a machine-readable report in the bench `report.json` layout.
 pub fn writeJson(allocator: Allocator, io: Io, rep: ProbeReport) !void {
     var w: std.Io.Writer.Allocating = .init(allocator);
     try std.json.fmt(rep, .{}).format(&w.writer);

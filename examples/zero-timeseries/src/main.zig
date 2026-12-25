@@ -26,7 +26,7 @@ pub fn main(init: std.process.Init) !void {
 
     try app.run();
 
-    // Bail out if leak detected on load test
+    // Bail out if the load test detects a leak.
     if (gpa.detectLeaks() > 0) {
         std.process.exit(1);
     }
@@ -134,8 +134,8 @@ fn badRequest(ctx: *Context, msg: []const u8) void {
 }
 
 /// Map an InfluxDB upstream failure to an explicit error response. The datasource
-/// no longer logs; status + message live on `ts.lastError()` and are surfaced
-/// here. Returns `true` when handled (response already written).
+/// does not log; status and message live on `ts.lastError()` and are surfaced
+/// here. Return true when handled; the response is already written.
 fn timeseriesUpstreamError(ctx: *Context, err: anyerror) bool {
     const is_influx = err == error.InfluxDBWriteFailed or
         err == error.InfluxDBQueryFailed;
@@ -151,8 +151,8 @@ fn timeseriesUpstreamError(ctx: *Context, err: anyerror) bool {
 }
 
 /// Startup hook: ensure the configured v3 database exists before serving
-/// traffic. Failures are logged but non-fatal, so the app still boots even if
-/// the server is momentarily unreachable.
+/// traffic. Log failures but do not fail startup, so the app still boots when
+/// the server is briefly unreachable.
 fn ensureBucket(ctx: *Context) !void {
     if (ctx.Timeseries) |ts| {
         const bucket = ctx.container.config.get("INFLUXDB_BUCKET");

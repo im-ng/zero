@@ -11,10 +11,10 @@ provider: *otel.Provider,
 
 // Fast correlation-id generator. A per-thread PRNG is seeded once from the
 // monotonic clock plus this thread's address, so minting an id costs a few
-// arithmetic ops instead of the per-request CSPRNG syscall.
-// This mirrors how OpenTelemetry seeds its own span/trace ID generator.
-// The id is a 16-byte / 32-hex W3C-trace-id-shaped value (version + variant bits set)
-// so it stays usable as an OpenTelemetry trace_id when no inbound traceparent is present.
+// arithmetic ops instead of a per-request CSPRNG syscall. This mirrors how
+// OpenTelemetry seeds its span and trace ID generator. The id is a 16-byte /
+// 32-hex W3C-trace-id-shaped value (version and variant bits set), so it stays
+// usable as an OpenTelemetry trace_id when no inbound traceparent is present.
 threadlocal var tl_prng: std.Random.DefaultPrng = undefined;
 threadlocal var tl_prng_inited: bool = false;
 
@@ -29,7 +29,7 @@ fn nextCorrelationId(arena: std.mem.Allocator) ![]u8 {
     }
     var raw: [16]u8 = undefined;
     tl_prng.random().bytes(&raw);
-    // W3C trace-id shape (version + variant bits).
+    // W3C trace-id shape (version and variant bits).
     raw[6] = (raw[6] & 0x0f) | 0x40;
     raw[8] = (raw[8] & 0x3f) | 0x80;
     const buf = try arena.alloc(u8, 32);
@@ -54,23 +54,23 @@ pub fn init(c: Config) !tracz {
 }
 
 pub fn execute(self: *const tracz, req: *httpz.Request, res: *httpz.Response, executor: anytype) !void {
-    // Reuse the caller's correlation ID if provided, otherwise mint a new one.
+    // Reuse the caller's correlation ID if provided; otherwise mint a new one.
     const id = req.header("X-Correlation-ID") orelse try nextCorrelationId(req.arena);
 
-    // Echo it on the response and stamp the inbound request so downstream
-    // outbound calls (HTTP client, pub/sub) can read and propagate it.
+    // Echo it on the response and stamp the inbound request so downstream outbound
+    // calls (HTTP client, pub/sub) can read and propagate it.
     res.headers.add("X-Correlation-ID", id);
     req.headers.add("X-Correlation-ID", id);
 
-    // Propagate the inbound W3C Baggage header onto the response and the
-    // request so it survives the round-trip and is available to downstream calls.
+    // Copy the inbound W3C Baggage header to the response and request so it
+    // survives the round-trip and reaches downstream calls.
     if (req.header("baggage")) |bg| {
         res.headers.add("baggage", bg);
         req.headers.add("baggage", bg);
     }
 
-    // OpenTelemetry: wrap the whole request in a server span. When the feature is
-    // disabled the provider is inert and `startSpan` returns null (no overhead).
+    // OpenTelemetry: wrap the request in a server span. When disabled, the
+    // provider is inert and `startSpan` returns null (no overhead).
     var server_span: ?otel.Span = null;
     var tp_buf: [55]u8 = undefined;
     if (self.provider.enabled) {
@@ -121,16 +121,15 @@ pub fn execute(self: *const tracz, req: *httpz.Request, res: *httpz.Response, ex
     return result;
 }
 
-// ===================== Async trace propagation =====================
-// A pub/sub message crosses an async boundary, so the in-flight request span
-// does not automatically cover the consumer. We bridge it the W3C way: the
+// Async trace propagation: a pub/sub message crosses an async boundary, so the
+// in-flight request span does not cover the consumer. Bridge it the W3C way: the
 // publisher injects the active span's `traceparent` as a message header, and the
 // consumer extracts it to parent a fresh span to the upstream trace.
 
-/// Return the W3C `traceparent` of the currently active span (the in-flight
-/// request span when publishing from a handler), duplicated into `allocator`,
-/// or null when no span is active. Caller frees the slice. Publishers inject
-/// the result so the trace survives the hop to the consumer.
+/// Return the W3C `traceparent` of the active span (the in-flight request span
+/// when publishing from a handler), duplicated into `allocator`, or null when no
+/// span is active. The caller frees the slice. Publishers inject the result so
+/// the trace survives the hop to the consumer.
 pub fn currentTraceparent(allocator: std.mem.Allocator) ?[]u8 {
     const cur = otel.currentSpan() orelse return null;
     var buf: [55]u8 = undefined;
@@ -139,11 +138,11 @@ pub fn currentTraceparent(allocator: std.mem.Allocator) ?[]u8 {
     return allocator.dupe(u8, tp) catch null;
 }
 
-/// Start a span for an inbound pub/sub message. `traceparent` (if present and
-/// well-formed) becomes the parent, continuing the upstream trace; otherwise a
+/// Start a span for an inbound pub/sub message. `traceparent`, if present and
+/// well-formed, becomes the parent and continues the upstream trace; otherwise a
 /// fresh trace starts. The span is pushed onto the active-span stack so a
 /// handler's own child spans parent correctly. Returns null when disabled or no
-/// tracer is available. The caller must `endConsumeSpan` when done.
+/// tracer is available. The caller must call `endConsumeSpan` when done.
 pub fn startConsumeSpan(allocator: std.mem.Allocator, provider: *otel.Provider, traceparent: ?[]const u8) ?otel.Span {
     if (!provider.enabled) return null;
     var parent: ?otel.ActiveSpan = null;
@@ -170,8 +169,6 @@ pub const Config = struct {
     allocator: std.mem.Allocator,
     provider: *otel.Provider,
 };
-
-// ===================== Tests =====================
 
 test "tracz Config struct can be initialized" {
     const allocator = std.testing.allocator;

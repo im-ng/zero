@@ -3,19 +3,19 @@ const root = @import("../../zero.zig");
 const zul = root.zul;
 const utils = root.utils;
 
-/// Apache Solr search backend (HTTP API via `zul`). Uses the standard
-/// `/solr/<collection>/update` (JSON add) and `/solr/<collection>/select`
-/// (query) endpoints.
+/// Apache Solr search backend (HTTP API via `zul`).
+/// Uses `/solr/<collection>/update` for JSON add and `/solr/<collection>/select`
+/// for queries.
 pub const Solr = struct {
     allocator: std.mem.Allocator,
     client: zul.http.Client,
     base_url: []const u8,
     default_collection: []const u8,
     basic_auth: ?[]const u8,
-    // Last upstream failure, surfaced thread-safely via `lastError()`. The HTTP
-    // status and an `ErrorKind` are stored atomically (no shared heap buffer),
-    // so concurrent requests and the health probe read them without a lock or a
-    // use-after-free. Both reset at the start of each call.
+    // Last upstream failure, read without a lock by `lastError()` and the health
+    // probe. Stores the HTTP status and an `ErrorKind` as atomics, with no shared
+    // heap buffer, so concurrent readers cannot hit a use-after-free. Both reset
+    // at the start of each call.
     last_status: std.atomic.Value(u16) = std.atomic.Value(u16).init(0),
     last_kind: std.atomic.Value(u8) = std.atomic.Value(u8).init(0),
 
@@ -54,7 +54,7 @@ pub const Solr = struct {
 
         try req.header("content-type", "application/json");
 
-        // Solr JSON add expects an array of docs wrapped in {"add": [...]}.
+        // Solr JSON add expects an array of documents wrapped in {"add": [...]}.
         const body = try std.fmt.allocPrint(ctx.allocator, "{{\"add\":[{s}]}}", .{doc_json});
         req.body(body);
 
@@ -106,8 +106,8 @@ pub const Solr = struct {
         const hits = try self.query(ctx, collection, try std.fmt.allocPrint(ctx.allocator, "id:{s}", .{id}));
         defer ctx.allocator.free(hits);
 
-        // A 0-result query returns valid JSON; surface it as `null` only on empty
-        // response. Callers inspect the JSON for actual hits.
+        // A 0-result query returns valid JSON, so return `null` only for an empty
+        // response. Callers inspect the JSON for hits.
         if (hits.len == 0) {
             return null;
         }
@@ -144,10 +144,10 @@ pub const Solr = struct {
         }
     }
 
-    /// Thread-safe last-failure accessor. Returns `null` when the most recent
-    /// attempt succeeded (or none has been made). `code` names the `ErrorKind`
-    /// and `status` is the last HTTP status (0 for non-HTTP). The returned
-    /// struct is a copy with no shared heap buffer, so it is safe to read.
+    /// Returns the last failure from any thread. Returns `null` when the latest
+    /// attempt succeeded or none has run. `code` names the `ErrorKind` and
+    /// `status` is the last HTTP status (0 for non-HTTP). The result is a copy
+    /// with no shared heap buffer, so it is safe to read.
     pub fn lastError(self: *Solr) ?root.Error.DataSourceError {
         const kind = @as(root.Error.ErrorKind, @fromBackingInt(@intCast(self.last_kind.load(.monotonic))));
         if (kind == .none) return null;
@@ -158,7 +158,7 @@ pub const Solr = struct {
         };
     }
 
-    /// Free the handle and its allocated strings.
+    /// Frees the handle and its allocated strings.
     pub fn deinit(self: *Solr, allocator: std.mem.Allocator) void {
         self.client.deinit();
         allocator.free(self.base_url);

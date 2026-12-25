@@ -2,16 +2,16 @@ const std = @import("std");
 const root = @import("../../zero.zig");
 const c = @import("duckdbC.zig");
 
-/// DuckDB in-process OLAP backend (relational SQL). Wraps the DuckDB C API
-/// (`libs/libduckdb.so`) and maps result columns onto caller struct fields by
-/// name, so it slots into the existing `Datasource` SQL interface unchanged.
+/// In-process DuckDB OLAP backend for relational SQL. It wraps the DuckDB C
+/// API (`libs/libduckdb.so`) and maps result columns to caller struct fields
+/// by name. This lets it use the existing `Datasource` SQL interface unchanged.
 pub const DuckDB = struct {
     allocator: std.mem.Allocator,
     db: c.duckdb_database,
     conn: c.duckdb_connection,
-    /// Serializes access to the shared single connection. DuckDB is wired as one
-    /// process-wide connection (see `container.loadDuckDB` / `context.zig`), so
-    /// concurrent requests would otherwise race the same C connection handle.
+    /// Serializes access to the single shared connection. DuckDB uses one
+    /// process-wide connection (see `container.loadDuckDB` and `context.zig`).
+    /// Without this lock, concurrent requests would race the same C handle.
     mu: std.Io.Mutex,
 
     pub fn create(allocator: std.mem.Allocator, path: []const u8) !*DuckDB {
@@ -38,16 +38,16 @@ pub const DuckDB = struct {
         c.duckdb_close(&self.db);
     }
 
-    /// Free the C handles and the `*DuckDB` struct allocated by `create`. Called
-    /// from `container.destroy` on shutdown so the engine does not leak.
+    /// Free the C handles and the `*DuckDB` struct that `create` allocated.
+    /// `container.destroy` calls this at shutdown so the engine does not leak.
     pub fn deinit(self: *DuckDB, allocator: std.mem.Allocator) void {
         self.close();
         allocator.destroy(self);
     }
 
-    /// Run `sql`. When `args` is non-empty it is treated as a tuple of positional
-    /// `?` bind parameters and a prepared statement is used; otherwise the SQL is
-    /// executed directly. This lets callers pass runtime values safely.
+    /// Run `sql`. A non-empty `args` tuple provides positional `?` bind
+    /// parameters, and the call uses a prepared statement. Otherwise the call
+    /// executes the SQL directly. This lets callers pass runtime values safely.
     fn run(self: *DuckDB, comptime sql: []const u8, args: anytype, result: *c.duckdb_result) !void {
         const has_args = comptime @typeInfo(@TypeOf(args)) == .@"struct" and
             @typeInfo(@TypeOf(args)).@"struct".field_names.len > 0;
@@ -101,9 +101,9 @@ pub const DuckDB = struct {
                 if (c.duckdb_bind_boolean(ps.*, idx, v) != 0) return error.DuckDBQueryFailed;
             },
             .pointer => |p| {
-                // Strings arrive as []u8 / []const u8 slices, or as a pointer to a
-                // u8 array (sentinel-terminated, e.g. a string literal or
-                // `*const [N:0]u8`). Both bind as a varchar via the C string form.
+                // Strings can be `[]u8` or `[]const u8` slices, or pointers to a `u8`
+                // array such as a string literal or `*const [N:0]u8`. Both bind as a
+                // varchar through the C string form.
                 const child_is_u8 = if (p.child == u8) true else switch (@typeInfo(p.child)) {
                     .array => |a| a.child == u8,
                     else => false,
@@ -200,8 +200,8 @@ pub const DuckDB = struct {
         self.mu.lockUncancelable(root.utils.io);
         defer self.mu.unlock(root.utils.io);
         var result: c.duckdb_result = undefined;
-        // Best-effort: a failed rollback cannot be recovered here, and the
-        // result is destroyed regardless, so the error is intentionally ignored.
+        // Best-effort: a failed rollback cannot recover here, and the result is
+        // destroyed regardless, so the error is intentionally ignored.
         self.run("ROLLBACK", .{}, &result) catch {};
         c.duckdb_destroy_result(&result);
     }
@@ -256,35 +256,3 @@ fn mapRow(comptime Type: type, result: *c.duckdb_result, row: c.idx_t, alloc: st
     }
     return value;
 }
-
-// ===================== Tests =====================
-
-// test "DuckDB in-memory query maps onto a struct" {
-//     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-//     defer arena.deinit();
-//     const allocator = arena.allocator();
-
-//     var db = try DuckDB.create(allocator, "");
-//     defer db.close();
-
-//     {
-//         var r1: c.duckdb_result = undefined;
-//         try db.run("CREATE TABLE users (id INTEGER, name VARCHAR)",.{}, &r1);
-//         c.duckdb_destroy_result(&r1);
-//         var r2: c.duckdb_result = undefined;
-//         try db.run("INSERT INTO users VALUES (1, 'alice'), (2, 'bob')",.{}, &r2);
-//         c.duckdb_destroy_result(&r2);
-//     }
-
-//     var ctx: root.Context = undefined;
-//     ctx.allocator = allocator;
-
-//     const User = struct { id: i32, name: []const u8 };
-//     const one = (try db.queryRow(&ctx, User, "SELECT id, name FROM users WHERE id = 1",.{})).?;
-//     try std.testing.expectEqual(@as(i32, 1), one.id);
-//     try std.testing.expectEqualStrings("alice", one.name);
-
-//     const all = try db.queryRows(&ctx, User, "SELECT id, name FROM users ORDER BY id",.{});
-//     try std.testing.expectEqual(@as(usize, 2), all.len);
-//     try std.testing.expectEqual(@as(i32, 2), all[1].id);
-// }

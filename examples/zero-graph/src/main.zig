@@ -21,7 +21,7 @@ pub fn main(init: std.process.Init) !void {
 
     try app.run();
 
-    // Bail out if leak detected on load test
+    // Exit with status 1 if the load test detects a leak.
     if (gpa.detectLeaks() > 0) {
         std.process.exit(1);
     }
@@ -74,8 +74,9 @@ pub fn mutate(ctx: *Context) !void {
 }
 
 /// Map a Dgraph upstream failure to an explicit error response. The datasource
-/// no longer logs; the status + message live on `ctx.Graph.lastError()` and are
-/// surfaced here. Returns `true` when handled (response already written).
+/// does not log; `ctx.Graph.lastError()` holds the status and message, and this
+/// function returns them to the caller. Return `true` when handled, because the
+/// response is already written.
 fn graphUpstreamError(ctx: *Context, err: anyerror) bool {
     const is_dgraph = err == error.DgraphQueryFailed or
         err == error.DgraphMutateFailed;

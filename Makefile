@@ -21,11 +21,14 @@ small:
 	zig build --release=small --summary all
 	zig build bench --release=small --summary all
 
-safe: #target for sqlite based examples
+safe: # target for SQLite-based examples
 	zig build --release=safe --summary all
 
 base:
 	zig build -Dcpu=baseline --release=safe --summary all
+
+base-linux-amd:
+	zig build -Dkafka=false -Dduckdb=false -Dcpu=baseline --release=small --summary all
 	
 coverage:
 	zig build test -Dcoverage --summary all

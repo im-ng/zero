@@ -3,42 +3,40 @@ const root = @import("../../zero.zig");
 const service = root.circuit_breaker;
 const utils = root.utils;
 
-/// NoSQL backends (document / wide-column). Resolved at runtime from config so the
-/// same type-erased `NoSQL` handle works for any configured backend. Add new
-/// backends (MongoDB, Couchbase, …) here and a case in the `switch`.
+/// NoSQL backends (document / wide-column). The runtime resolves them from
+/// config, so the same type-erased `NoSQL` handle works for any backend. Add new
+/// backends here and add a case to each `switch`.
 pub const Backend = enum {
     cassandra,
-    /// Document backend over N1QL/HTTP (no `libcouchbase` C link). Backed by
+    /// Document backend over N1QL and HTTP (no `libcouchbase` C link). Backed by
     /// `src/datasource/nosql/couchbase.zig` (HTTP via `zul`).
     couchbase,
-    /// Document backend over the pure-Zig OP_MSG wire protocol (no `mongo-c-driver`
-    /// C link). Backed by `src/datasource/nosql/mongodb.zig`.
+    /// Document backend over the pure-Zig OP_MSG wire protocol (no
+    /// `mongo-c-driver` C link). Backed by `src/datasource/nosql/mongodb.zig`.
     mongodb,
     /// Multi-model (document) backend over the ArangoDB HTTP API (`/_api/cursor`,
     /// `/_api/document`). Backed by `src/datasource/nosql/arangodb.zig`.
     arangodb,
-    /// Test-only backend backed by `MockBackend`. Lets the `NoSQL` dispatch be
-    /// exercised without a running database.
+    /// Test-only backend backed by `MockBackend`. It lets tests exercise `NoSQL`
+    /// dispatch without a running database.
     mock,
 };
 
 /// Connection options for a `NoSQL` backend.
 pub const Options = struct {
-    /// Comma-separated contact points, e.g. "127.0.0.1:9042".
+    /// Comma-separated contact points (for example, "127.0.0.1:9042").
     contact_points: []const u8,
     keyspace: []const u8,
-    /// Optional auth.
     user: ?[]const u8 = null,
     password: ?[]const u8 = null,
     /// Optional TLS (Cassandra backend only; ignored by others).
     tls_enabled: bool = false,
     tls_verify: bool = false,
     tls_ca_path: ?[]const u8 = null,
-    /// Optional TLS server name used for certificate verification. Zig's TLS
-    /// client only matches `dNSName` SANs (not `iPAddress`), so when the contact
-    /// point is an IP literal the cert must be verified against a hostname that
-    /// appears as a `dNSName` (e.g. `localhost`). Defaults to the contact-point
-    /// host when unset.
+    /// Optional TLS server name for certificate verification. Zig's TLS client
+    /// matches only `dNSName` SANs, not `iPAddress` SANs. When the contact point
+    /// is an IP literal, the cert must verify against a hostname that appears as
+    /// a `dNSName` (for example, `localhost`). Defaults to the contact-point host.
     tls_server_name: ?[]const u8 = null,
     /// Optional client certificate (PEM) for mutual TLS (Cassandra/MongoDB).
     tls_cert_file: ?[]const u8 = null,
@@ -46,8 +44,8 @@ pub const Options = struct {
     tls_key_file: ?[]const u8 = null,
 };
 
-/// Unified, type-erased NoSQL interface.
-/// Usage (mirrors `ctx.SQL` — the caller supplies the statement):
+/// Unified, type-erased NoSQL interface. Callers supply the statement, as with
+/// `ctx.SQL`:
 ///   try ctx.NoSQL.put(ctx, "INSERT INTO users (id, data) VALUES ('alice', '{...}')");
 ///   const doc = try ctx.NoSQL.get(ctx, "SELECT data FROM users WHERE id = 'alice'");
 pub const NoSQL = struct {
@@ -151,9 +149,8 @@ pub const NoSQL = struct {
         return handle;
     }
 
-    /// Free the type-erased handle and the backend implementation it wraps. The
-    /// backend owns any connections / duplicated config strings it allocated, so
-    /// each branch tears down the impl before the handle struct is destroyed.
+    /// Free the type-erased handle and its backend implementation. The backend
+    /// owns its connections and config strings; tear them down before the handle.
     pub fn deinit(self: *NoSQL, allocator: std.mem.Allocator) void {
         switch (self.backend) {
             .cassandra => {
@@ -181,9 +178,9 @@ pub const NoSQL = struct {
         allocator.destroy(self);
     }
 
-    /// Fetch the first column of the first row returned by `query`, owned by
-    /// `ctx.allocator`, or `null` when no row matches. Caller frees. The caller
-    /// supplies the full CQL/N1QL statement (this dispatch layer builds nothing).
+    /// Fetch the first column of the first row from `query` as a slice owned by
+    /// `ctx.allocator`, or return `null` when no row matches. Caller frees. Callers
+    /// supply the full CQL/N1QL statement; this dispatch layer builds nothing.
     pub fn get(self: *NoSQL, ctx: *root.Context, statement: []const u8) !?[]const u8 {
         if (self.breaker) |*b| {
             b.before() catch return error.CircuitOpen;
@@ -209,7 +206,7 @@ pub const NoSQL = struct {
         return r;
     }
 
-    /// Run a write statement (`query`). The result set is discarded.
+    /// Run a write statement (`query`); discard the result set.
     pub fn put(self: *NoSQL, ctx: *root.Context, statement: []const u8) !void {
         if (self.breaker) |*b| {
             b.before() catch return error.CircuitOpen;
@@ -235,7 +232,7 @@ pub const NoSQL = struct {
         return r;
     }
 
-    /// Run a DELETE statement (`query`). The result set is discarded.
+    /// Run a DELETE statement (`query`); discard the result set.
     pub fn delete(self: *NoSQL, ctx: *root.Context, statement: []const u8) !void {
         if (self.breaker) |*b| {
             b.before() catch return error.CircuitOpen;
@@ -261,8 +258,8 @@ pub const NoSQL = struct {
         return r;
     }
 
-    /// Run an arbitrary backend-native statement (CQL / N1QL) and return the rows
-    /// as a JSON array, owned by `ctx.allocator`. Caller frees.
+    /// Run an arbitrary backend-native statement (CQL or N1QL) and return the
+    /// rows as a JSON array, owned by `ctx.allocator`. Caller frees.
     pub fn query(self: *NoSQL, ctx: *root.Context, statement: []const u8) ![]const u8 {
         if (self.breaker) |*b| {
             b.before() catch return error.CircuitOpen;
@@ -288,9 +285,8 @@ pub const NoSQL = struct {
         return r;
     }
 
-    /// Remove (drop) an existing collection by name. MongoDB issues the native
-    /// `drop` command; the other backends do not model collections this way and
-    /// return `NoSQLBackendNotImplemented`.
+    /// Drop an existing collection by name. MongoDB sends the native `drop`
+    /// command; other backends return `NoSQLBackendNotImplemented`.
     pub fn dropCollection(self: *NoSQL, ctx: *root.Context, name: []const u8) ![]const u8 {
         if (self.breaker) |*b| {
             b.before() catch return error.CircuitOpen;
@@ -314,11 +310,10 @@ pub const NoSQL = struct {
         return r;
     }
 
-    /// Return the last upstream failure recorded by the backend, if any. Call
-    /// Right after catching a NoSQL failure error, report the last failure
-    /// class to the health probe. `lastError()` returns a *copy* of the
-    /// status/`ErrorKind` (no shared heap buffer), so it is thread-safe to call
-    /// from the probe while requests run concurrently.
+    /// Return the last upstream failure recorded by the backend, if any. Report it
+    /// to the health probe right after catching a NoSQL failure. `lastError()`
+    /// returns a copy of status and `ErrorKind` with no shared heap buffer, so
+    /// the probe can call it safely while requests run concurrently.
     pub fn lastError(self: *NoSQL) ?root.Error.DataSourceError {
         return switch (self.backend) {
             .couchbase => @as(*root.Couchbase, @ptrCast(@alignCast(self.ptr))).lastError(),
@@ -329,7 +324,7 @@ pub const NoSQL = struct {
     }
 };
 
-/// Native-free backend used by tests to verify `NoSQL` dispatch.
+/// Native-free backend for tests of `NoSQL` dispatch.
 pub const MockBackend = struct {
     gets: u32 = 0,
     puts: u32 = 0,
@@ -362,27 +357,3 @@ pub const MockBackend = struct {
         return "";
     }
 };
-
-// ===================== Tests =====================
-
-// test "NoSQL dispatches through the type-erased handle" {
-//     var mock: MockBackend =.{.last_value = "" };
-//     var n = NoSQL.init(&mock,.mock, null, null);
-//     var ctx_storage: root.Context = undefined;
-//     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-//     defer arena.deinit();
-//     ctx_storage.allocator = arena.allocator();
-
-//     try n.put(&ctx_storage, "users", "alice", "{\"age\":30}");
-//     try std.testing.expectEqual(@as(u32, 1), mock.puts);
-//     try std.testing.expectEqualStrings("{\"age\":30}", mock.last_value);
-
-//     _ = try n.get(&ctx_storage, "users", "alice");
-//     try std.testing.expectEqual(@as(u32, 1), mock.gets);
-
-//     try n.delete(&ctx_storage, "users", "alice");
-//     try std.testing.expectEqual(@as(u32, 1), mock.deletes);
-
-//     _ = try n.query(&ctx_storage, "users", "SELECT * FROM users");
-//     try std.testing.expectEqual(@as(u32, 1), mock.queries);
-// }

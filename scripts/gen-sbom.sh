@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Generate a CycloneDX SBOM for zero from build.zig.zon.
 #
-# cdxgen and syft cannot read a Zig project: cdxgen exits 0 with an empty BOM
-# when given `-t zig`, and syft finds no packages in a Zig binary. Build the
-# component list from the manifest Zig itself resolves instead, so the SBOM
-# always reflects the pinned dependencies. Fail if the result has no components.
+# cdxgen and syft cannot read a Zig project. cdxgen exits 0 with an empty BOM when
+# given `-t zig`. syft finds no packages in a Zig binary. Build the component list
+# from the manifest instead, so the SBOM reflects the pinned dependencies. Fail if
+# the result has no components.
 set -euo pipefail
 
 manifest="${ZERO_MANIFEST:-build.zig.zon}"
@@ -30,8 +30,8 @@ if [ -z "$project_name" ] || [ -z "$project_version" ]; then
     exit 1
 fi
 
-# Emit one TSV row per dependency: name, git URL, Zig package hash. A row is
-# completed only when both .url and .hash appear inside a dependency block.
+# Emit one TSV row per dependency: name, git URL, and Zig package hash.
+# A row is complete only when both .url and .hash appear in the dependency block.
 deps=$(
     awk '
         /^[[:space:]]*\.[A-Za-z_][A-Za-z0-9_]*[[:space:]]*=[[:space:]]*\.[{][[:space:]]*$/ {
@@ -66,7 +66,7 @@ if [ -z "$deps" ]; then
     exit 1
 fi
 
-# The version lives in the hash prefix: <name>-<version>-<zig-hash>.
+# The hash prefix holds the version: <name>-<version>-<zig-hash>.
 bad=$(printf '%s\n' "$deps" | awk -F '\t' '$3 !~ /^[^-]+-[0-9]/ { print }')
 if [ -n "$bad" ]; then
     echo "error: could not parse version from dependency hash:" >&2

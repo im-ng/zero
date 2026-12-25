@@ -1,18 +1,11 @@
-//! Minimal RSA public-key operations (SPKI/PEM parsing, modpow, RSAES-OAEP-SHA1)
-//! used by the MySQL client for `caching_sha2_password` full-auth over a
-//! non-TLS connection.
-//!
-//! Zig 0.16's `std.crypto` has no RSA primitive, so this file implements just
-//! what the protocol needs on top of `std.math.big.int`:
-//!   * DER (SubjectPublicKeyInfo) parsing for the server's RSA public key,
-//!   * square-and-multiply modular exponentiation,
-//!   * OAEP-SHA1 encoding with MGF1.
-//!
-//! The exponents used in production here are always public exponent 65537
-//! (encrypting the password challenge); modpow with a private exponent only
-//! runs inside the test suite. SHA-1 appears because the MySQL protocol
-//! mandates RSAES-OAEP with SHA-1 for this exchange (same behaviour as
-//! go-sql-driver/mysql `encryptPassword`); it is not a choice made by this code.
+//! Minimal RSA public-key operations for the MySQL client: SPKI/PEM parsing,
+//! modpow, and RSAES-OAEP-SHA1 for `caching_sha2_password` full-auth over non-TLS.
+//! Zig 0.16 `std.crypto` has no RSA primitive, so this file implements only what
+//! the protocol needs on top of `std.math.big.int`: DER SubjectPublicKeyInfo
+//! parsing, square-and-multiply modular exponentiation, and OAEP-SHA1 with MGF1.
+//! Production uses only public exponent 65537; modpow with a private exponent
+//! runs only in tests. MySQL mandates RSAES-OAEP with SHA-1 for this exchange
+//! (same as go-sql-driver/mysql `encryptPassword`), so this code does not choose it.
 
 const std = @import("std");
 
@@ -24,29 +17,29 @@ pub const Error = error{
     OutOfMemory,
 };
 
-/// An RSA public key parsed from an SPKI DER blob. The `n`/`e` slices borrow
+/// An RSA public key parsed from an SPKI DER blob. The `n` and `e` slices borrow
 /// from the DER input; the caller must keep the DER alive while using the key.
 pub const Key = struct {
-    /// modulus, big-endian, no leading zero byte
+    /// Modulus, big-endian, no leading zero byte.
     n: []const u8,
-    /// public exponent, big-endian
+    /// Public exponent, big-endian.
     e: []const u8,
 };
 
-// DER tags for the layouts this parser accepts.
+// DER tags accepted by this parser.
 const tagSequence: u8 = 0x30;
 const tagInteger: u8 = 0x02;
 const tagBitString: u8 = 0x03;
 const tagOid: u8 = 0x06;
 
-/// Object Identifier 1.2.840.113549.1.1.1 (rsaEncryption), DER-encoded.
+/// DER-encoded Object Identifier 1.2.840.113549.1.1.1 (rsaEncryption).
 const rsaOid = [_]u8{ 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01 };
 
 const Tlv = struct { tag: u8, content: []const u8 };
 
-/// Read one DER TLV element at `off` and advance it past the element.
+/// Read one DER TLV element at `off` and advance `off` past it.
 fn derNext(der: []const u8, off: *usize) Error!Tlv {
-    if (off.* + 1 >= der.len) return Error.InvalidDer; // need tag + at least one length byte
+    if (off.* + 1 >= der.len) return Error.InvalidDer; // Need one tag byte and one length byte.
     const tag = der[off.*];
     off.* += 1;
     const first = der[off.*];
@@ -56,8 +49,8 @@ fn derNext(der: []const u8, off: *usize) Error!Tlv {
         len = first;
     } else {
         const count = first & 0x7F;
-        // RSA host keys never use length payloads above 4 bytes, and count==0
-        // (indefinite length) is not valid DER.
+        // RSA host keys never use length payloads over 4 bytes. Indefinite
+        // length (`count == 0`) is not valid DER.
         if (count == 0 or count > 4 or off.* + count > der.len) return Error.InvalidDer;
         var i: usize = 0;
         while (i < count) : (i += 1) {
@@ -75,8 +68,8 @@ fn expectTag(t: Tlv, tag: u8) Error!void {
     if (t.tag != tag) return Error.InvalidDer;
 }
 
-/// Strip DER INTEGER padding zeros so the value's length equals its magnitude
-/// width (what OAEP's `k` and RSA output sizing expect).
+/// Strip DER INTEGER padding zeros so the value length equals its magnitude width.
+/// OAEP's `k` and RSA output sizing expect this width.
 fn integerBody(content: []const u8) []const u8 {
     var start: usize = 0;
     while (start + 1 < content.len and content[start] == 0) start += 1;
@@ -100,8 +93,8 @@ pub fn parseSpki(der: []const u8) Error!Key {
 
     const bits = try derNext(outer.content, &co);
     try expectTag(bits, tagBitString);
-    // BIT STRING payloads start with the number of unused bits; an SPKI always
-    // encodes the whole RSAPublicKey, so that must be zero.
+    // BIT STRING payloads start with the unused-bit count. SPKI always encodes
+    // the whole RSAPublicKey, so the count must be zero.
     if (bits.content.len < 2 or bits.content[0] != 0) return Error.InvalidDer;
     const rsapub = bits.content[1..];
 
@@ -113,20 +106,20 @@ pub fn parseSpki(der: []const u8) Error!Key {
     try expectTag(n, tagInteger);
     const e = try derNext(seq.content, &so);
     try expectTag(e, tagInteger);
-    // Trailing bytes inside RSAPublicKey would mean a garbled/future format.
+    // Trailing bytes inside RSAPublicKey mean a garbled or future format.
     if (so != seq.content.len) return Error.InvalidDer;
 
     return Key{ .n = integerBody(n.content), .e = integerBody(e.content) };
 }
 
-/// Decode a PEM "BEGIN... END" block into the DER payload it wraps. Whitespace
-/// inside the base64 body is ignored; a `null` return means no BEGIN marker was
-/// found (the caller can then try parsing the input as raw DER).
+/// Decode a PEM "BEGIN...END" block into its DER payload. Whitespace in the base64
+/// body is ignored. A `null` return means no BEGIN marker was present; the caller
+/// can then try the input as raw DER.
 pub fn pemDecode(allocator: std.mem.Allocator, text: []const u8) Error!?[]u8 {
     const begin_pos = std.mem.indexOf(u8, text, "-----BEGIN");
     if (begin_pos == null) return null;
-    // "-----BEGIN" is 10 bytes; the next "-----" after it closes the header,
-    // and the base64 body starts right past those dashes.
+    // `-----BEGIN` is 10 bytes. The next `-----` closes the header, and the
+    // base64 body starts after those dashes.
     var body_start = std.mem.indexOfPos(u8, text, begin_pos.? + 10, "-----");
     if (body_start == null) return Error.InvalidPem;
     body_start.? += 5;
@@ -149,8 +142,6 @@ pub fn pemDecode(allocator: std.mem.Allocator, text: []const u8) Error!?[]u8 {
     return out;
 }
 
-// ===================== modular exponentiation =====================
-
 const Limb = std.math.big.Limb;
 
 fn fromBytes(allocator: std.mem.Allocator, bytes: []const u8) Error!std.math.big.int.Managed {
@@ -166,9 +157,9 @@ fn fromBytes(allocator: std.mem.Allocator, bytes: []const u8) Error!std.math.big
     return m;
 }
 
-/// Compute `base^exp mod modulus` and return the result as `modulus.len`
-/// big-endian bytes (caller-owned, leading zeros preserved so the ciphertext
-/// has the same width as the modulus). `modulus` must be > 0.
+/// Compute `base^exp mod modulus` and return `modulus.len` big-endian bytes,
+/// caller-owned, with leading zeros preserved so ciphertext width equals modulus
+/// width. `modulus` must be > 0.
 pub fn modPow(
     allocator: std.mem.Allocator,
     base: []const u8,
@@ -189,19 +180,17 @@ pub fn modPow(
     var r = std.math.big.int.Managed.init(allocator) catch return Error.OutOfMemory;
     defer r.deinit();
 
-    // Reduce `base` into [0, modulus) so every later product stays < modulus^2.
+    // Reduce the base into [0, modulus) so every product stays < modulus^2.
     std.math.big.int.Managed.divFloor(&q, &r, &a, &m) catch return Error.OutOfMemory;
-    r.swap(&a); // `a` becomes the reduced base; `r` hands back its limb buffer
+    r.swap(&a); // `a` becomes the reduced base; `r` takes its limb buffer.
 
     // Square-and-multiply, exponent bits MSB first.
     for (exp) |byte| {
         var bit: u3 = 7;
         while (true) : (bit -= 1) {
-            // acc = acc^2
             acc.mul(&acc, &acc) catch return Error.OutOfMemory;
             std.math.big.int.Managed.divFloor(&q, &r, &acc, &m) catch return Error.OutOfMemory;
             acc.swap(&r);
-            // acc = acc * base when the bit is set
             if ((byte >> bit) & 1 == 1) {
                 acc.mul(&acc, &a) catch return Error.OutOfMemory;
                 std.math.big.int.Managed.divFloor(&q, &r, &acc, &m) catch return Error.OutOfMemory;
@@ -220,24 +209,22 @@ pub fn modPow(
     return out;
 }
 
-// ===================== OAEP-SHA1 =====================
-
 const hashLen = std.crypto.hash.Sha1.digest_length;
 
-/// OAEP-SHA1 seed width (20 bytes) — callers pass this much entropy to
+/// OAEP-SHA1 seed width (20 bytes). Callers pass this much entropy to
 /// `encryptOaep`.
 pub const oaepSeedLen = hashLen;
 
-/// lHash = SHA1("") — the empty-label digest this OAEP instance uses.
+/// The empty-label digest lHash = SHA1("") for this OAEP instance.
 fn hashEmptyLabel() [hashLen]u8 {
     var out: [hashLen]u8 = undefined;
     std.crypto.hash.Sha1.hash(&[_]u8{}, &out, .{});
     return out;
 }
 
-/// MGF1 (SHA-1), writing `out.len` mask bytes derived from `seed`. The mask
-/// stream is SHA1(seed || cnt_be32) for cnt = 0, 1, 2... until `out` is
-/// filled; hashing is done incrementally so `seed` may be any length.
+/// MGF1 (SHA-1) writes `out.len` mask bytes derived from `seed`. The stream is
+/// SHA1(seed || cnt_be32) for cnt = 0, 1, 2, and so on until `out` is full.
+/// Hashing is incremental, so `seed` can have any length.
 fn mgf1(out: []u8, seed: []const u8) void {
     var cnt: u32 = 0;
     var exhaust: usize = 0;
@@ -256,9 +243,9 @@ fn mgf1(out: []u8, seed: []const u8) void {
 }
 
 /// RSAES-OAEP-SHA1 encryption of `message` under `key` (EME-OAEP per RFC 8017,
-/// empty label). `seed` is the caller-provided OAEP random seed — pass 20
-/// bytes of entropy that never repeat across encryptions. Returns the
-/// ciphertext as `key.n.len` bytes.
+/// empty label). `seed` is the caller-provided OAEP seed: pass 20 bytes of
+/// entropy that never repeats across encryptions. Return `key.n.len` ciphertext
+/// bytes.
 pub fn encryptOaep(
     allocator: std.mem.Allocator,
     key: Key,
@@ -268,8 +255,8 @@ pub fn encryptOaep(
     const k = key.n.len;
     if (message.len > k - 2 * hashLen - 2) return Error.MessageTooLong;
     // EM = 0x00 || seed || DB, where DB = lHash || PS || 0x01 || message.
-    // The ciphertext (the modPow output) is what we return, so `em` is always
-    // ours to free once encryption completes.
+    // The ciphertext from modPow is what we return, so `em` is always ours to
+    // free after encryption.
     const em = allocator.alloc(u8, k) catch return Error.OutOfMemory;
     defer allocator.free(em);
     @memset(em, 0);
@@ -279,8 +266,8 @@ pub fn encryptOaep(
     @memcpy(db[0..hashLen], &lhash);
     // The padding string lives between lHash and the separator: DB = lHash(20) ||
     // PS(zeros) || 0x01 || message, so the separator sits right before the
-    // message at the very end of DB. Writing it at db[hashLen] instead collapses
-    // PS to zero length and produces an EM real OAEP decoders (MySQL!) reject.
+    // message at the end of DB. Writing it at db[hashLen] would collapse PS to
+    // zero length and produce an EM that real OAEP decoders (MySQL) reject.
     db[db.len - message.len - 1] = 0x01;
     @memcpy(db[db.len - message.len ..], message);
 
@@ -303,8 +290,6 @@ pub fn encryptOaep(
     return modPow(allocator, em, key.e, key.n);
 }
 
-// ===================== tests =====================
-
 const testPemPub =
     \\-----BEGIN PUBLIC KEY-----
     \\MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtZ7kQNfttCfEq9HB2Xim
@@ -317,8 +302,8 @@ const testPemPub =
     \\-----END PUBLIC KEY-----
 ;
 
-// 2048-bit test key material for this suite (generated with OpenSSL for these
-// tests; e*d mod (p-1)(q-1) == 1 and p*q == n are asserted below).
+// 2048-bit test key material (generated with OpenSSL for these tests). The
+// suite asserts e*d mod (p-1)(q-1) == 1 and p*q == n below.
 const testN = [_]u8{
     0xB5, 0x9E, 0xE4, 0x40, 0xD7, 0xED, 0xB4, 0x27, 0xC4, 0xAB, 0xD1, 0xC1, 0xD9, 0x78, 0xA6, 0xBB,
     0xCF, 0xFD, 0x83, 0xC6, 0xBD, 0xD5, 0x73, 0x97, 0xC9, 0x1B, 0xE9, 0x9F, 0xE6, 0x28, 0x0B, 0xD9,
@@ -338,7 +323,7 @@ const testN = [_]u8{
     0xB1, 0xE0, 0xB7, 0x14, 0x80, 0x76, 0xEE, 0x77, 0xC2, 0xFC, 0xEA, 0x66, 0xE2, 0x80, 0x50, 0xF3,
 };
 
-// private exponent d, matching testN (test-only)
+// Private exponent d matching testN (test-only).
 const testD = [_]u8{
     0x31, 0xFB, 0x8C, 0x6D, 0x9B, 0xFF, 0x3A, 0xF9, 0x46, 0xD2, 0xD2, 0x63, 0x3A, 0xEA, 0x4D, 0x58,
     0x9A, 0xA0, 0xF6, 0x47, 0x17, 0xAF, 0x4A, 0xA4, 0x97, 0x20, 0x2B, 0x67, 0x69, 0xFB, 0xD3, 0x67,
@@ -390,9 +375,9 @@ test "rsa: spki parse + pem decode" {
 }
 
 test "rsa: modPow matches RSA math on test key" {
-    // p*q == n and e*d == 1 mod (p-1)(q-1) are proven externally (pre-computed
-    // at key generation); here the modpow core is exercised against a random
-    // message: encrypt with e, decrypt with d, expect the same bytes back.
+    // p*q == n and e*d == 1 mod (p-1)(q-1) are proven externally at key
+    // generation. Here test modpow on a random message: encrypt with e, decrypt
+    // with d, and expect the same bytes back.
     const n = testN;
     var alloc = std.testing.allocator;
 
@@ -401,7 +386,7 @@ test "rsa: modPow matches RSA math on test key" {
         const idx: u32 = @intCast(i);
         m[i] = @truncate(@as(u32, idx * 977 + 5));
     }
-    m[0] = 0; // keep m < n (n starts with 0xB5)
+    m[0] = 0; // Keep m < n; n starts with 0xB5.
 
     const c = try modPow(alloc, &m, &testE, &n);
     defer alloc.free(c);

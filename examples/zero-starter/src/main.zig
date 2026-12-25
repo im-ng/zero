@@ -21,10 +21,9 @@ pub fn main(init: std.process.Init) !void {
 
     var app = try App.new(allocator, init.io, init.environ_map);
 
-    // One outbound service. Override SERVICE_UPSTREAM_BASE_URL; the starter
-    // points at a public API so /upstream works out of the box. The framework
-    // attaches any SERVICE_UPSTREAM_* auth and guards the downstream with a
-    // circuit breaker automatically.
+    // One outbound service. Override `SERVICE_UPSTREAM_BASE_URL`. The starter points
+    // at a public API so `/upstream` works out of the box. The framework adds any
+    // `SERVICE_UPSTREAM_*` auth and guards the downstream with a circuit breaker.
     try app.addHttpService("upstream", "https://api.github.com", .{});
 
     try app.get("/", index);
@@ -32,8 +31,8 @@ pub fn main(init: std.process.Init) !void {
     try app.get("/sql", sqlRoute);
     try app.get("/upstream", upstreamRoute);
 
-    // Health is served at /.well-known/health and metrics at /metrics by the
-    // framework's built-in metriczServer — no extra wiring needed.
+    // The built-in `metriczServer` serves health at `/.well-known/health` and
+    // metrics at `/metrics`. It needs no extra wiring.
     try app.run();
 }
 
@@ -57,8 +56,8 @@ fn sqlRoute(ctx: *Context) !void {
         ctx.response.body = "no SQL backend configured (set DB_DIALECT)";
         return;
     }
-    // A backend-agnostic probe query (no table needed) to show the unified
-    // ctx.SQL surface. Swap in your own schema query.
+    // A backend-agnostic probe query that needs no table. It shows the unified
+    // `ctx.SQL` interface; replace it with a query for your schema.
     const row = ctx.SQL.queryRow(
         ctx,
         struct { id: i64, name: []const u8 },
@@ -85,8 +84,8 @@ fn upstreamRoute(ctx: *Context) !void {
         ctx.response.body = "upstream service not configured";
         return;
     };
-    // Fire a real outbound call. The client parses into a struct (unknown fields
-    // ignored), so an empty struct accepts any JSON payload.
+    // Make a real outbound call. The client parses into a struct and ignores
+    // unknown fields, so an empty struct accepts any JSON payload.
     _ = try svc.get(ctx, struct {}, "/", null, null);
     try ctx.response.json(.{ .ok = true }, .{});
 }

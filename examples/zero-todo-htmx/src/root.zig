@@ -1,17 +1,17 @@
-//! By convention, root.zig is the root source file when making a library.
+//! By convention, root.zig is the root source file of a library.
 const std = @import("std");
 
 pub fn bufferedPrint() !void {
-    // Stdout is for the actual output of your application, for example if you
-    // are implementing gzip, then only the compressed bytes should be sent to
-    // stdout, not any debugging messages.
+    // Stdout carries the actual output of the application. For example, a gzip
+    // implementation must send only compressed bytes to stdout, not debug
+    // messages.
     var stdout_buffer: [1024]u8 = undefined;
     var stdout_writer = std.fs.File.stdout().writer(&stdout_buffer);
     const stdout = &stdout_writer.interface;
 
     try stdout.print("Run `zig build test` to run the tests.\n", .{});
 
-    try stdout.flush(); // Don't forget to flush!
+    try stdout.flush(); // Flush before exit.
 }
 
 pub fn add(a: i32, b: i32) i32 {

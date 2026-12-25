@@ -5,18 +5,19 @@ const utils = root.utils;
 
 /// OpenTSDB time-series backend (HTTP API via `zul`). Holds a persistent
 /// `zul.http.Client`, the base URL, and an optional auth token. Writes post a
-/// JSON data point (or array of points) to `/api/put`; queries POST a JSON
-/// query object to `/api/query` and return the response body.
+/// JSON data point (or array of points) to `/api/put`; queries post a JSON query
+/// object to `/api/query` and return the response body.
 pub const OpenTSDB = struct {
     allocator: std.mem.Allocator,
     client: zul.http.Client,
     base_url: []const u8,
     token: ?[]const u8,
 
-    // Last upstream failure, surfaced thread-safely via `lastError()`. Mirrors
-    // `influxdb.zig`: the HTTP status and an `ErrorKind` are stored atomically
-    // (no shared heap buffer) so concurrent requests and the health probe read
-    // them without a lock or a use-after-free. Both reset at the start of each call.
+    // Last upstream failure, exposed thread-safely via `lastError()`. As in
+    // `influxdb.zig`, the HTTP status and an `ErrorKind` are stored atomically
+    // (no shared heap buffer), so concurrent requests and the health probe read
+    // them without a lock or a use-after-free. Both reset at the start of each
+    // call.
     last_status: std.atomic.Value(u16) = std.atomic.Value(u16).init(0),
     last_kind: std.atomic.Value(u8) = std.atomic.Value(u8).init(0),
 
@@ -43,8 +44,8 @@ pub const OpenTSDB = struct {
     }
 
     /// Write one or more JSON data points. `statement` is the raw OpenTSDB
-    /// `/api/put` payload (a single point object or an array of them). The
-    /// server returns 204 (no body) or 200 with an errors array on success.
+    /// `/api/put` payload (one point object or an array of them). The server
+    /// returns 204 (no body) or 200 with an errors array on success.
     pub fn write(self: *OpenTSDB, ctx: *root.Context, statement: []const u8) !void {
         self.last_status.store(0, .monotonic);
         self.last_kind.store(@backingInt(root.Error.ErrorKind.none), .monotonic);
@@ -70,7 +71,7 @@ pub const OpenTSDB = struct {
     }
 
     /// Run a JSON query against `/api/query` and return the response body, owned
-    /// by `ctx.allocator`. Caller frees.
+    /// by `ctx.allocator`. The caller frees it.
     pub fn query(self: *OpenTSDB, ctx: *root.Context, q: []const u8) ![]const u8 {
         self.last_status.store(0, .monotonic);
         self.last_kind.store(@backingInt(root.Error.ErrorKind.none), .monotonic);
@@ -101,8 +102,8 @@ pub const OpenTSDB = struct {
     }
 
     /// OpenTSDB is schema-less (metrics are created on first write), so there is
-    /// no database to provision. This is a no-op that just resets the last-error
-    /// state and returns, keeping the `Timeseries` contract uniform.
+    /// no database to provision. This no-op resets the last-error state and
+    /// returns, keeping the `Timeseries` contract uniform.
     pub fn createDatabase(self: *OpenTSDB, ctx: *root.Context, _: []const u8) !void {
         _ = ctx;
         self.last_status.store(0, .monotonic);
@@ -110,7 +111,7 @@ pub const OpenTSDB = struct {
     }
 
     /// Thread-safe last-failure accessor. Returns `null` when the most recent
-    /// attempt succeeded (or none has been made).
+    /// attempt succeeded (or none was made).
     pub fn lastError(self: *OpenTSDB) ?root.Error.DataSourceError {
         const kind = @as(root.Error.ErrorKind, @fromBackingInt(@intCast(self.last_kind.load(.monotonic))));
         if (kind == .none) return null;

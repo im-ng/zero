@@ -8,9 +8,9 @@ const migrate = zero.migrate;
 const create_schema_cassandra = @import("create_schema_cassandra.zig");
 const create_schema_couchbase = @import("create_schema_couchbase.zig");
 
-/// Register each backend's `users` migration. The runner applies only the one
-/// whose `.backend` matches the active NoSQL backend (Cassandra/Couchbase); the
-/// other is scoped out and skipped, so this pack ships both CQL and N1QL DDL.
+/// Register each backend's `users` migration. The runner applies only the
+/// migration whose `.backend` matches the active NoSQL backend (Cassandra or
+/// Couchbase). It skips the other migration, so this pack ships both CQL and N1QL DDL.
 pub fn all(app: *App) !void {
     {
         const k = try Key(app, create_schema_cassandra._migrate);

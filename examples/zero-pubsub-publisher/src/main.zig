@@ -9,8 +9,9 @@ pub const std_options: std.Options = .{
     .logFn = zero.logger.custom,
 };
 
-// Default topic. Override per request with ?topic=, or set PUBSUB_TOPIC in the
-// environment (read by the framework and available via ctx.container.config).
+// Default topic for publishes. Override it per request with `?topic=`, or set
+// `PUBSUB_TOPIC` in the environment. The framework reads `PUBSUB_TOPIC` and
+// exposes it through `ctx.container.config`.
 const default_topic = "zero";
 
 pub fn main(init: std.process.Init) !void {
@@ -24,7 +25,7 @@ pub fn main(init: std.process.Init) !void {
     try app.get("/publish", publish);
     try app.post("/publish", publish);
 
-    // Emit a heartbeat every 5s so the demo flows without manual calls.
+    // Emit a heartbeat every 5s so the demo runs without manual calls.
     try app.addCronJob("*/5 * * * * *", "heartbeat", publishHeartbeat);
 
     try app.run();
@@ -36,7 +37,7 @@ fn index(ctx: *Context) !void {
         \\ PubSub Publisher Demo - Zero Framework
         \\ =================================
         \\
-        \\ Publishes through the unified ctx.pubsub interface. The backend
+        \\ Publishes through the unified ctx.PubSub handle. The backend
         \\ (Kafka / MQTT / NATS) is selected by PUBSUB_BACKEND in configs/.env.
         \\
         \\ GET  /publish?message=hello&topic=zero   publish via query string
@@ -62,7 +63,7 @@ fn publish(ctx: *Context) !void {
         return;
     }
 
-    ctx.pubsub.Publish(topic, message) catch |err| {
+    ctx.PubSub.publish(topic, message) catch |err| {
         try ctx.response.json(.{ .status = "error", .message = @errorName(err) }, .{});
         return;
     };
@@ -73,7 +74,7 @@ fn publish(ctx: *Context) !void {
 fn publishHeartbeat(ctx: *Context) !void {
     if (!ctx.getPubSubAvailability()) return;
     const ts = utils.sqlTimestampz(ctx.allocator) catch "heartbeat";
-    ctx.pubsub.Publish(default_topic, ts) catch |err| {
+    ctx.PubSub.publish(default_topic, ts) catch |err| {
         ctx.info(@errorName(err));
     };
 }

@@ -16,8 +16,8 @@ pub fn main(init: std.process.Init) !void {
     const app = try App.new(allocator, init.io, init.environ_map);
 
     // Register a Google Cloud Storage file store. Object keys map 1:1 to GCS
-    // object names, so `/file/:name?username=` style composite keys read back
-    // exactly what was saved. Credentials come from env before startup:
+    // object names, so composite keys such as `/file/:name?username=` read the
+    // saved object back. Set these env vars before startup:
     //   GCS_BUCKET          bucket name (required)
     //   GCS_PROJECT         project id (required)
     //   GCS_CLIENT_ID       OAuth2 client id
@@ -48,19 +48,19 @@ fn indexHandler(ctx: *Context) !void {
 }
 
 fn uploadHandler(ctx: *Context) !void {
-    const f = (try ctx.GetFile("file")) orelse {
+    const f = (try ctx.getFile("file")) orelse {
         ctx.response.setStatus(.bad_request);
         try ctx.json(.{ .@"error" = "no 'file' field in multipart form" });
         return;
     };
 
-    try ctx.SaveFileToStore("assets", f.filename, f.data);
+    try ctx.saveFileToStore("assets", f.filename, f.data);
     try ctx.json(.{ .stored = f.filename, .bytes = f.size });
 }
 
 fn downloadHandler(ctx: *Context) !void {
     const name = ctx.param("name");
-    const data = (try ctx.GetFileFromStore("assets", name)) orelse {
+    const data = (try ctx.getFileFromStore("assets", name)) orelse {
         ctx.response.setStatus(.not_found);
         return;
     };
@@ -73,7 +73,7 @@ fn downloadHandler(ctx: *Context) !void {
 
 fn deleteHandler(ctx: *Context) !void {
     const name = ctx.param("name");
-    try ctx.DeleteFileFromStore("assets", name);
+    try ctx.deleteFileFromStore("assets", name);
     ctx.response.setStatus(.ok);
     try ctx.json(.{ .deleted = name });
 }

@@ -18,9 +18,9 @@ const Context = api.context.Context;
 const EnvMap = std.process.Environ.Map;
 pub const log = std.log.scoped(.otel);
 
-/// Lightweight, allocation-free handle to the currently-active span. Carries only
-/// what is needed to parent a new span (trace/span ids + flags); the SDK-owned
-/// `TraceState` is intentionally omitted (no W3C tracestate is emitted in v1).
+/// Allocation-free handle to the active span. Carries only what is needed to
+/// parent a new span: trace/span IDs and flags. The SDK-owned `TraceState` is
+/// omitted because v1 does not emit W3C tracestate.
 pub const ActiveSpan = struct {
     trace_id: TraceID,
     span_id: SpanID,
@@ -28,9 +28,8 @@ pub const ActiveSpan = struct {
     is_remote: bool = false,
 };
 
-/// App-wide OpenTelemetry provider. When `enabled` is false every method is a
-/// no-op and no SDK objects are allocated — so the feature costs nothing when no
-/// OTLP exporter endpoint is configured.
+/// App-wide OpenTelemetry provider. When `enabled` is false, every method is a
+/// no-op and no SDK objects are allocated. Disabled OTel costs nothing.
 pub const Provider = struct {
     enabled: bool = false,
 
@@ -39,7 +38,7 @@ pub const Provider = struct {
     io: std.Io = undefined,
 
     /// Narrow `OTEL_*` env map, resolved through the framework config. Built in
-    /// `init` and owned for the provider's lifetime
+    /// `init` and owned for the provider's lifetime.
     otel_env: EnvMap = undefined,
 
     server_scope: InstrumentationScope = undefined,
@@ -55,11 +54,10 @@ pub const Provider = struct {
     log_exporter: ?*sdk.logs.OTLPExporter = null,
     log_config: ?*sdk.otlp.ConfigOptions = null,
 
-    /// Build the provider. `cfg` is the framework config (same source
-    /// container/context use). The SDK still reads its settings from an `EnvMap`,
-    /// but we hand it only the `OTEL_*` subset resolved through `cfg` — not the
-    /// whole process environment. When `enabled` is false the returned provider
-    /// is inert.
+    /// Build the provider. `cfg` is the framework config. The SDK reads its
+    /// settings from an `EnvMap`, but it receives only the `OTEL_*` subset
+    /// resolved through `cfg`, not the full process environment. When `enabled`
+    /// is false, the returned provider is inert.
     pub fn init(allocator: std.mem.Allocator, io: std.Io, cfg: *root.config, enabled: bool) !Provider {
         var p: Provider = .{
             .enabled = enabled,
@@ -71,25 +69,24 @@ pub const Provider = struct {
             return p;
         }
 
-        // OTel provider state is process-lifetime: `shutdown` deliberately never
-        // frees the SDK structs (a background export fiber may still be unwinding),
-        // so the OS reclaims them at exit. Allocating them through the app's
-        // tracking allocator makes `detectLeaks()` flag every one of them at
-        // shutdown. Route the init/lifetime allocations through `c_allocator`
-        // (libc malloc/free) instead: it is non-tracking, so the DebugAllocator
-        // never sees them, yet it still frees correctly during operation, so
-        // per-flush batch buffers don't accumulate in production. Per-request
-        // span allocation below keeps using the tracked `allocator`.
+        // OTel provider state lives for the process lifetime. `shutdown` does
+        // not free the SDK structs because a background export fiber may still
+        // be unwinding; the OS reclaims them at exit. Allocating them with the
+        // app's tracking allocator makes `detectLeaks()` flag them at shutdown.
+        // Use `c_allocator` (libc malloc/free) instead: it is non-tracking, so
+        // the DebugAllocator never sees it, and it still frees per-flush batch
+        // buffers during operation. Per-request spans still use the tracked
+        // `allocator`.
         const la = std.heap.c_allocator;
 
         // Narrow, config-resolved env map for the SDK. This limits the OTel SDK
-        // to the `OTEL_*` keys (honoring `.env` + env overrides) instead of the
-        // full process environment captured directly.
+        // to `OTEL_*` keys (with `.env` and env overrides), not the full process
+        // environment.
         p.otel_env = try cfg.getEnvironSubset(la, "OTEL_");
 
-        // Make the SDK honor OTEL_* config (service.name resource, sampler,
-        // propagators, resource attributes). Derive
-        // service.name from APP_NAME so no new config keys are required.
+        // Make the SDK honor `OTEL_*` config (service.name resource, sampler,
+        // propagators, resource attributes). Derive service.name from APP_NAME so
+        // no new config keys are required.
         if (sdk.config.Configuration.get() == null) {
             if (p.otel_env.get("OTEL_SERVICE_NAME") == null) {
                 const app_name = try la.dupe(u8, cfg.getOrDefault("APP_NAME", "zero"));
@@ -99,14 +96,14 @@ pub const Provider = struct {
             sdk.config.Configuration.set(configuration);
         }
 
-        // Seed the ID generator from the monotonic clock (no std.crypto.random in 0.16).
-        // Uses std.Io.Timestamp (portable monotonic nanos) rather than a
-        // platform-specific clock_gettime/timespec, so this compiles on Linux and macOS.
+        // Seed the ID generator from the monotonic clock. Use std.Io.Timestamp
+        // (portable monotonic nanoseconds), not platform-specific clock_gettime,
+        // so this compiles on Linux and macOS.
         const mono = std.Io.Timestamp.now(io, .awake);
         const seed: u64 = @as(u64, @intCast(mono.nanoseconds));
 
-        // The ID generator stores a `std.Random` interface that points at `prng`,
-        // so `prng` must live for the provider's whole lifetime — heap-allocate it.
+        // The ID generator stores a `std.Random` interface that points at `prng`.
+        // Heap-allocate `prng` so it lives for the provider's whole lifetime.
         p.prng = try la.create(std.Random.DefaultPrng);
         p.prng.?.* = std.Random.DefaultPrng.init(seed);
         const id_generator = sdk.trace.IDGenerator{ .Random = sdk.trace.RandomIDGenerator.init(p.prng.?.random()) };
@@ -120,14 +117,14 @@ pub const Provider = struct {
 
         p.server_scope = .{
             .name = "zero",
-            .version = root.constants.FRAMEWORK_VERSION, // TODO: derive this from build step
+            .version = root.constants.FRAMEWORK_VERSION,
             .schema_url = "https://opentelemetry.io/schemas/1.21.0",
         };
         p.tracer = try p.tracer_provider.?.getTracer(p.server_scope);
 
-        // Logs: a parallel OTLP exporter that runs alongside the existing stdout
-        // writer. When no collector is reachable the background exporter logs (and
-        // drops) — the app keeps logging locally regardless.
+        // Logs: a parallel OTLP exporter alongside the existing stdout writer.
+        // When no collector is reachable, the background exporter logs and drops
+        // records. The app still logs locally.
         p.log_config = try sdk.otlp.ConfigOptions.init(la, &p.otel_env);
         p.log_exporter = try sdk.logs.OTLPExporter.init(la, io, p.log_config.?);
         p.log_processor = try sdk.logs.BatchingLogRecordProcessor.init(
@@ -142,9 +139,9 @@ pub const Provider = struct {
         active_log_logger = p.logger;
         logs_export_enabled = true;
 
-        //   OTEL_EXPORTER_OTLP_AUTH_HEADER : bare credential, e.g. "Bearer <token>"
-        //       or "Basic <b64>" — mapped to the standard `Authorization` header.
-        //   OTEL_EXPORTER_OTLP_HEADERS     : raw "Key=Value,..." custom headers.
+        // OTEL_EXPORTER_OTLP_AUTH_HEADER is a bare credential such as
+        // "Bearer <token>"; map it to the `Authorization` header.
+        // OTEL_EXPORTER_OTLP_HEADERS holds raw "Key=Value,..." custom headers.
         try applyOtlpHeaders(la, cfg, p.config.?);
 
         try applyOtlpHeaders(la, cfg, p.log_config.?);
@@ -152,23 +149,23 @@ pub const Provider = struct {
         return p;
     }
 
-    // Reads OTLP auth/custom headers from the framework config and installs them
-    // on a ConfigOptions instance. `config.headers` is consumed by the SDK's
-    // exporter on every send. Backed by the provider's non-tracking lifetime
-    // allocator (`la` = c_allocator) like the rest of the OTel init state, so it
-    // is never explicitly freed — the OS reclaims it at exit.
+    // Read OTLP auth and custom headers from the framework config and install
+    // them on a ConfigOptions instance. The SDK exporter consumes
+    // `config.headers` on every send. The provider's non-tracking lifetime
+    // allocator (`la` = c_allocator) owns the result, so it is not freed
+    // explicitly; the OS reclaims it at exit.
     fn applyOtlpHeaders(allocator: std.mem.Allocator, cfg: *root.config, config: *sdk.otlp.ConfigOptions) !void {
         var buf = std.ArrayList(u8).empty;
         errdefer buf.deinit(allocator);
 
-        // Bare credential -> Authorization: <value>.
+        // Map a bare credential to `Authorization: <value>`.
         const auth = cfg.getOrDefault("OTEL_EXPORTER_OTLP_AUTH_HEADER", "");
         if (auth.len > 0) {
             try buf.appendSlice(allocator, "Authorization=");
             try buf.appendSlice(allocator, auth);
         }
 
-        // Raw custom headers ("Key=Value,...").
+        // Add raw custom headers ("Key=Value,...").
         const headers = cfg.getOrDefault("OTEL_EXPORTER_OTLP_HEADERS", "");
         if (headers.len > 0) {
             if (buf.items.len > 0) {
@@ -182,35 +179,35 @@ pub const Provider = struct {
         config.headers = try buf.toOwnedSlice(allocator);
     }
 
-    /// Flush in-flight telemetry and stop background exporters. Safe to call once.
-    /// Called from App.run's normal teardown (after the http server thread has
-    /// joined), so it must not block forever. We signal both processors to stop
-    /// (cancel + await their export tasks) and stop log export, then return. We
-    /// deliberately do NOT free the SDK structs/arenas here: a background export
-    /// fiber may still be unwinding, and freeing its arena from this thread
-    /// corrupts the heap. The OS reclaims all of it on process exit.
+    /// Flush in-flight telemetry and stop background exporters. Safe to call
+    /// once. Called from App.run teardown after the HTTP server thread joins, so
+    /// it must not block forever. Signal both processors to stop (cancel and
+    /// await export tasks) and stop log export, then return. Do not free SDK
+    /// structs or arenas here: a background export fiber may still be unwinding,
+    /// and freeing its arena corrupts the heap. The OS reclaims them at exit.
     pub fn shutdown(self: *Provider) void {
         if (!self.enabled) {
             return;
         }
 
-        // Traces: stop the background export task and wait for it to exit (drains
-        // any pending spans first). Do NOT forceFlush() concurrently with the
-        // still-running task — it races on the shared exporter/queue.
+        // Traces: stop the background export task and wait for it to exit; it
+        // drains pending spans first. Do not call forceFlush() concurrently with
+        // the running task, because it races on the shared exporter queue.
         if (self.tracer_provider) |tp| {
             tp.shutdown();
         }
 
-        // Logs: stop exporting *before* tearing down so any log emitted during
-        // shutdown doesn't hit a half-torn-down provider.
+        // Logs: stop exporting before teardown so a log emitted during shutdown
+        // does not hit a half-torn-down provider.
         logs_export_enabled = false;
         active_log_logger = null;
 
         if (self.logger_provider) |lp| lp.shutdown() catch {};
     }
 
-    /// Start a span parented to `parent` (or a fresh trace when null). The caller
-    /// owns the returned span: end it with `endSpan` and free it with `deinit`.
+    /// Start a span parented to `parent`, or start a fresh trace when `parent`
+    /// is null. The caller owns the returned span: end it with `endSpan` and free
+    /// it with `deinit`.
     pub fn startSpan(
         self: *Provider,
         allocator: std.mem.Allocator,
@@ -239,8 +236,8 @@ pub const Provider = struct {
         return span;
     }
 
-    /// Start a span parented to the currently-active span (see `pushSpan`/`currentSpan`).
-    /// Returns null when disabled or when there is no active parent.
+    /// Start a span parented to the active span (see `pushSpan`/`currentSpan`).
+    /// Return null when disabled or when there is no active parent.
     pub fn startChildSpan(
         self: *Provider,
         allocator: std.mem.Allocator,
@@ -252,36 +249,35 @@ pub const Provider = struct {
         return try self.startSpan(allocator, name, cur, kind);
     }
 
-    /// End a span through the SDK (runs processors/exporters). Caller still owns
-    /// the memory and must call `span.deinit()` afterwards.
+    /// End a span through the SDK, which runs processors and exporters. The
+    /// caller still owns the memory and must call `span.deinit()` afterwards.
     pub fn endSpan(self: *Provider, span: *Span) void {
         if (!self.enabled) return;
         const tracer = self.tracer orelse return;
         tracer.endSpan(span);
     }
 
-    /// The SDK tracer instance (null when disabled).
+    /// Return the SDK tracer instance, or null when disabled.
     pub fn serverTracer(self: *Provider) ?*trace_api.TracerImpl {
         return self.tracer;
     }
 };
 
 /// Active OTel log bridge state, consumed by `logger.custom` (the global std.log
-/// sink). Kept module-level because `custom` is a free function with no access to
-/// the `Provider` instance.
+/// sink). It is module-level because `custom` is a free function with no access
+/// to the `Provider` instance.
 var active_log_logger: ?*sdk.logs.Logger = null;
 var logs_export_enabled: bool = false;
 threadlocal var in_emit_log: bool = false;
 
-/// True when the OTel log exporter is active (i.e. `otel_experimental=true`).
+/// True when the OTel log exporter is active (`otel_experimental=true`).
 pub fn logsEnabled() bool {
     return logs_export_enabled;
 }
 
-/// Bridge a std.log record into OpenTelemetry logs. No-op when disabled or while
-/// already inside an emit (recursion guard, since the SDK's own export errors
-/// also flow through std.log). Correlates the record with the active span when
-/// one exists.
+/// Bridge a std.log record into OpenTelemetry logs. This is a no-op when disabled
+/// or during an emit. The recursion guard is needed because SDK export errors
+/// also flow through std.log. The record carries the active span when one exists.
 pub fn emitLog(level: std.log.Level, body: []const u8) void {
     if (!logs_export_enabled) {
         return;
@@ -311,8 +307,8 @@ pub fn emitLog(level: std.log.Level, body: []const u8) void {
 }
 
 /// Per-thread stack of active spans. The `tracz` middleware pushes the server
-/// span on entry and pops it after the handler returns, so handlers/SQL/service
-/// code can parent child spans to the current request via `Context.startChildSpan`.
+/// span on entry and pops it after the handler returns. Handlers, SQL and service
+/// code can then parent child spans to the request via `Context.startChildSpan`.
 const MAX_NESTED: usize = 16;
 threadlocal var span_stack: [MAX_NESTED]ActiveSpan = undefined;
 threadlocal var span_stack_len: usize = 0;
@@ -366,7 +362,7 @@ fn parentContext(allocator: std.mem.Allocator, parent: ActiveSpan) !Context {
 }
 
 /// Parse a W3C `traceparent` header (`00-<trace_id>-<span_id>-<flags>`).
-/// Returns null on any malformed input.
+/// Return null on malformed input.
 pub fn parseTraceparent(header: []const u8) ?ActiveSpan {
     var it = std.mem.splitScalar(u8, header, '-');
 
@@ -404,8 +400,8 @@ pub fn parseTraceparent(header: []const u8) ?ActiveSpan {
     };
 }
 
-/// Format an `traceparent` header from a span context into `buf` (exactly 55 bytes).
-/// `buf` must be at least 55 bytes; the returned slice is a subslice of `buf`.
+/// Format a `traceparent` header from a span context into `buf` (55 bytes).
+/// The returned slice is a subslice of `buf`.
 pub fn formatTraceparent(buf: *[55]u8, sc: SpanContext) []const u8 {
     var tid: [32]u8 = undefined;
     var sid: [16]u8 = undefined;
@@ -414,7 +410,7 @@ pub fn formatTraceparent(buf: *[55]u8, sc: SpanContext) []const u8 {
     return std.fmt.bufPrint(buf, "00-{s}-{s}-{x:0>2}", .{ tid, sid, sc.trace_flags.value }) catch buf[0..0];
 }
 
-/// Derive a `TraceID` from a 32-char hex string (e.g. the correlation id).
+/// Derive a `TraceID` from a 32-character hex string such as a correlation ID.
 pub fn traceIDFromHex(hex: []const u8) ?TraceID {
     if (hex.len != 32) return null;
     return TraceID.fromHex(hex) catch null;
@@ -437,7 +433,7 @@ test "parseTraceparent round-trips with formatTraceparent" {
 }
 
 test "Provider is inert when disabled" {
-    // No SDK objects are constructed; methods must be no-ops returning null.
+    // No SDK objects are constructed. Methods must be no-ops that return null.
     var p = Provider{ .enabled = false };
     try std.testing.expect((try p.startSpan(std.testing.allocator, "x", null, .Internal)) == null);
     p.shutdown();

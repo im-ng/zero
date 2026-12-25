@@ -6,8 +6,7 @@ zig-out/
 /build-*/
 /docgen_tmp/
 
-# Ignore the generated documentation befor it is published
-# /docs
+# Ignore the generated documentation before it is published.
 .zig-cache
 zig-out
 zig-pkg/
@@ -30,9 +29,18 @@ benchmark.md
 config.md
 introduction.md
 
-# AI assistance
+# AI assistance tools
 spec/
 .opencode/
 sessions/
 libs/
 guides/
+
+# Working documents and presentation drafts stay out of the public repo.
+OBSERVATIONS.md
+GROWTH.md
+repo-clean-up.md
+growth/
+slides/
+slides-2/
+social/

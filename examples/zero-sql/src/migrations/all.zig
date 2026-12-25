@@ -13,7 +13,8 @@ const create_users_mysql = @import("create_users_mysql.zig");
 
 /// Register every dialect's `users` migration. The runner applies only the one
 /// whose `.dialect` matches the active `DB_DIALECT`; the others are scoped out
-/// and skipped (not recorded), so this pack ships all four DDL variants safely.
+/// and skipped (not recorded), so this pack can ship all four DDL variants
+/// safely.
 pub fn all(app: *App) !void {
     {
         const k = try Key(app, create_users_postgres._migrate);

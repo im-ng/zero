@@ -1,20 +1,17 @@
 const std = @import("std");
 const posix = std.posix;
 // The framework links libc on every supported target, so `system` resolves to
-// `std.c` on both Linux and macOS. `posix` supplies the portable types and
-// constants; `system` supplies the socket calls that Zig 0.17 does not wrap.
+// `std.c` on Linux and macOS. `posix` supplies portable types and constants;
+// `system` supplies socket calls that Zig 0.17 does not wrap.
 const c = std.posix.system;
 
-/// A minimal in-process HTTP/1.1 server used to unit-test the HTTP-backed data
-/// sources (ClickHouse, Couchbase) without an external service. It accepts
-/// connections on a loop using plain blocking POSIX sockets (the same approach
-/// `httpz` uses for its in-test server), reads each request fully, and replies
-/// with a canned response — so the client code's real network path is exercised
-/// end to end. Because it is just blocking sockets on its own OS thread, it does
-/// not depend on the test's `std.Io` event loop and cannot deadlock against it.
-/// The accept loop is interruptible via a stop flag checked after each 50ms
-/// `poll` timeout (closing the listening socket from the test thread does not
-/// wake `accept` under the test runtime's io_uring, so we avoid that pattern).
+/// Minimal in-process HTTP/1.1 server for unit tests of HTTP data sources
+/// (ClickHouse, Couchbase). It runs a blocking POSIX socket loop on its own OS
+/// thread, reads each request, and returns a canned response. This exercises the
+/// real client network path without the test's `std.Io` loop, so it cannot
+/// deadlock against it. The accept loop checks a stop flag after each 50ms
+/// `poll` timeout; closing the listening socket from the test thread does not
+/// wake `accept` under the test runtime's io_uring.
 pub const FakeServer = struct {
     sock: posix.socket_t,
     thread: std.Thread,
@@ -25,14 +22,14 @@ pub const FakeServer = struct {
         status: u16 = 200,
         content_type: []const u8 = "application/json",
         body: []const u8,
-        /// Optional pause before the response is written. Used to test client
-        /// request deadlines against a server that accepts but stalls.
+        /// Optional pause before the response is written. Tests use it to check
+        /// client request deadlines against a server that accepts but stalls.
         delay_ms: u64 = 0,
     };
 
     fn newSocket() !posix.socket_t {
-        // CLOEXEC is deliberately omitted: Darwin only offers a Zig shim bit
-        // that libc does not understand, and these sockets are short-lived.
+        // CLOEXEC is omitted: Darwin only offers a Zig shim bit that libc does
+        // not understand, and these sockets are short-lived.
         const s = c.socket(posix.AF.INET, posix.SOCK.STREAM, 0);
         if (s < 0) return error.Unexpected;
         return s;
@@ -54,8 +51,8 @@ pub const FakeServer = struct {
             std.mem.asBytes(&yes),
         ) catch {};
 
-        // `len` has a default on Darwin and does not exist on Linux, so omitting
-        // it keeps the same initializer valid on both.
+        // `len` has a default on Darwin and does not exist on Linux, so omit it
+        // to keep the same initializer valid on both.
         var sa: posix.sockaddr.in = .{
             .family = posix.AF.INET,
             .port = 0,
@@ -124,8 +121,8 @@ pub const FakeServer = struct {
         }
 
         if (resp.delay_ms > 0) {
-            // Use an OS-level sleep, not std.Io.sleep: the test Io may use a
-            // virtual clock under some runners, which would skip the delay.
+            // Use an OS sleep, not std.Io.sleep: the test Io can use a virtual
+            // clock under some runners, which would skip the delay.
             var ts: posix.timespec = undefined;
             ts.sec = @intCast(resp.delay_ms / 1000);
             ts.nsec = @intCast((resp.delay_ms % 1000) * 1_000_000);

@@ -7,7 +7,7 @@ pub const Message = struct {
     context: *root.Context = undefined,
     topic: []const u8 = undefined,
     key: []const u8 = undefined,
-    payload: ?[]const u8 = undefined, // convert to comptime T
+    payload: ?[]const u8 = undefined, // Callers decode this into a comptime type `T`.
 
     _message: *rdkafka.rd_kafka_message_t = undefined,
 
@@ -60,7 +60,8 @@ pub const Message = struct {
     }
 
     pub inline fn getTimestamp(self: Self) i64 {
-        var set_by: c_uint = undefined; // 0 -> no timestamp is available; 1 -> set by producer; 2 -> set by kafka broker
+        var set_by: c_uint = undefined;
+        // 0 = no timestamp, 1 = set by producer, 2 = set by Kafka broker.
         return rdkafka.rd_kafka_message_timestamp(self._message, &set_by);
     }
 
@@ -69,9 +70,9 @@ pub const Message = struct {
         return topic;
     }
 
-    /// Return the value of header `name` (e.g. `traceparent`) if present, or
-    /// null. The returned slice is valid only for the lifetime of the message;
-    /// copy it if it must outlive the message.
+    /// Return the value of header `name` (e.g. `traceparent`), or null. The
+    /// returned slice is valid only for the message lifetime; copy it to keep
+    /// it longer.
     pub fn getHeader(self: Self, name: []const u8) ?[]const u8 {
         var hdrs: ?*rdkafka.rd_kafka_headers_t = null;
         if (rdkafka.rd_kafka_message_headers(self._message, &hdrs) != rdkafka.RD_KAFKA_RESP_ERR_NO_ERROR) {

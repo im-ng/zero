@@ -8,8 +8,8 @@ fn ctxWith(alloc: std.mem.Allocator) root.Context {
     return ctx;
 }
 
-// The v3 write endpoint is `/api/v3/write_lp?db=<bucket>` (not the
-// v2-compatible `/api/v2/write`); the body is the raw line protocol.
+// The v3 write endpoint is `/api/v3/write_lp?db=<bucket>` (not the v2-compatible
+// `/api/v2/write`); the body is raw line protocol.
 test "InfluxDB write posts line protocol and accepts 2xx" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -43,7 +43,7 @@ test "InfluxDB write with token sends authorization header and accepts" {
 }
 
 // The v3 query endpoint is `/api/v3/query_sql`; the database is pinned via the
-// JSON `db` field so the caller need not qualify it in the statement.
+// JSON `db` field, so the caller need not qualify it in the statement.
 test "InfluxDB query returns CSV body" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -94,8 +94,8 @@ test "InfluxDB query non-2xx returns InfluxDBQueryFailed" {
     try std.testing.expectError(error.InfluxDBQueryFailed, db.query(&ctx, "bad"));
 }
 
-// `createDatabase` hits `/api/v3/configure/database` (the v3 management
-// endpoint, not SQL) and treats any non-2xx as `InfluxDBQueryFailed`.
+// `createDatabase` hits `/api/v3/configure/database` (the v3 management endpoint,
+// not SQL) and treats any non-2xx as `InfluxDBQueryFailed`.
 test "InfluxDB createDatabase accepts 2xx" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

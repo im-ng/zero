@@ -3,8 +3,8 @@ const root = @import("../../zero.zig");
 const meiliClient = @import("meiliClient.zig");
 
 /// Meilisearch search backend. Implements the unified `Search` interface by
-/// delegating to the self-contained `meiliClient.Client` REST client (no
-/// external driver), mirroring `cassandra.zig` / `cassandraClient.zig`.
+/// delegating to the self-contained `meiliClient.Client` REST client with no
+/// external driver. Mirrors `cassandra.zig` / `cassandraClient.zig`.
 pub const Meili = struct {
     allocator: std.mem.Allocator,
     client: meiliClient.Client,

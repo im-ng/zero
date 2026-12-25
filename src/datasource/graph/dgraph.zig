@@ -4,7 +4,7 @@ const dgraphClient = @import("dgraphClient.zig");
 
 /// Dgraph graph backend. Implements the unified `Graph` interface by delegating
 /// to the self-contained `dgraphClient.Client` REST client (no external driver),
-/// mirroring `search/meili.zig` / `search/meiliClient.zig`.
+/// mirroring `search/meili.zig` and `search/meiliClient.zig`.
 pub const Dgraph = struct {
     allocator: std.mem.Allocator,
     client: dgraphClient.Client,
