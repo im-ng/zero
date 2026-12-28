@@ -149,6 +149,19 @@ fn containerWithoutBackends() root.container {
     };
 }
 
+test "context: cleanup is idempotent and frees CLI params" {
+    var c = containerWithoutBackends();
+    var ctx = try Context.initCli(std.testing.allocator, &c);
+    try ctx.params.put("name", "alice");
+    try std.testing.expectEqualStrings("alice", ctx.cliParam("name").?);
+    try std.testing.expect(ctx.getService("missing") == null);
+
+    ctx.cleanup();
+    // A second cleanup must not double-free the parameter map or touch a
+    // released SQL session.
+    ctx.cleanup();
+}
+
 test "context: with no backend configured, handles are safe to touch" {
     const t = httpz.testing;
     var testing = t.init(.{});

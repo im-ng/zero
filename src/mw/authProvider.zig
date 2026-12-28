@@ -93,7 +93,7 @@ container: *root.container,
 keys: std.StringHashMap([]const u8) = undefined,
 pubKeys: std.StringHashMap(publiKey) = undefined,
 refreshThread: std.Thread = undefined,
-mutex: std.Io.Mutex = undefined,
+mutex: std.Io.Mutex = .init,
 refreshInterval: i16 = 60, // seconds
 pathUrl: []const u8 = undefined,
 
@@ -110,7 +110,7 @@ expected_issuer: ?[]const u8 = null,
 /// health check.
 last_refresh_ms: i128 = 0,
 refresh_failures: u32 = 0,
-last_refresh_ok: bool = true,
+last_refresh_ok: std.atomic.Value(bool) = .init(true),
 
 pub fn create(c: *root.container, m: AuthMode) anyerror!*AuthProvider {
     const auth = try c.allocator.create(AuthProvider);
@@ -250,27 +250,33 @@ pub fn validateOAuthToken(self: *Self, allocator: std.mem.Allocator, authHeader:
         kid = k.string;
     }
 
-    var kidFound: bool = false;
-    var publicKey: *publiKey = undefined;
-    var iterator = self.pubKeys.iterator();
-    while (iterator.next()) |pk| {
-        const match = if (kid) |k| std.mem.eql(u8, k, pk.key_ptr.*) else false;
-        if (match) {
-            kidFound = true;
-            publicKey = pk.value_ptr;
-            break;
+    // Copy the verify fields under the refresh mutex. The cron refresher
+    // replaces and frees pubKeys while request threads validate tokens, so
+    // looking up a pointer into the map and verifying after unlocking would be
+    // a use-after-free.
+    var key_copy: publiKey = undefined;
+    var dug = false;
+    {
+        self.mutex.lockUncancelable(self.container.io);
+        defer self.mutex.unlock(self.container.io);
+        if (kid) |k| {
+            if (self.pubKeys.get(k)) |pk| {
+                key_copy = try dupeVerifyKey(allocator, pk);
+                dug = true;
+            }
         }
     }
 
-    if (kidFound == false) {
+    if (!dug) {
         self.logErr("oauth validate: kid not found in pubKeys");
         return AuthError.TokenInvalidClaims;
     }
+    defer freeVerifyKey(allocator, key_copy);
 
     // Verify the signature against the matched JWKS public key before trusting
     // any claims. Otherwise, a token with forged or no signature is accepted,
     // and anyone can mint a JWT with arbitrary claims.
-    if (!self.verifyTokenSignature(allocator, token, publicKey)) {
+    if (!self.verifyTokenSignature(allocator, token, &key_copy)) {
         self.logErr("oauth validate: signature verification failed");
         return AuthError.TokenInvalidClaims;
     }
@@ -360,6 +366,74 @@ fn freePubKey(allocator: std.mem.Allocator, key: publiKey) void {
     allocator.free(key.alg);
 }
 
+/// Duplicate every owned field of a JWKS key. On partial allocation failure,
+/// free the fields already copied so the map refresh does not leak on OOM.
+fn dupePubKey(allocator: std.mem.Allocator, key: publiKey) !publiKey {
+    const kid = try allocator.dupe(u8, key.kid);
+    errdefer allocator.free(kid);
+    const kty = try allocator.dupe(u8, key.kty);
+    errdefer allocator.free(kty);
+    const use_value = try allocator.dupe(u8, key.use);
+    errdefer allocator.free(use_value);
+    const n = try allocator.dupe(u8, key.n);
+    errdefer allocator.free(n);
+    const e = try allocator.dupe(u8, key.e);
+    errdefer allocator.free(e);
+    const alg = try allocator.dupe(u8, key.alg);
+    return .{
+        .kid = kid,
+        .kty = kty,
+        .use = use_value,
+        .n = n,
+        .e = e,
+        .alg = alg,
+    };
+}
+
+/// Copy only the fields signature verification needs. The token validator
+/// works on this copy after releasing the refresh mutex.
+fn dupeVerifyKey(allocator: std.mem.Allocator, key: publiKey) !publiKey {
+    const alg = try allocator.dupe(u8, key.alg);
+    errdefer allocator.free(alg);
+    const n = try allocator.dupe(u8, key.n);
+    errdefer allocator.free(n);
+    const e = try allocator.dupe(u8, key.e);
+    return .{
+        .kid = "",
+        .kty = "",
+        .use = "",
+        .n = n,
+        .e = e,
+        .alg = alg,
+    };
+}
+
+fn freeVerifyKey(allocator: std.mem.Allocator, key: publiKey) void {
+    allocator.free(key.alg);
+    allocator.free(key.n);
+    allocator.free(key.e);
+}
+
+/// Free a provider and its owned key maps. OAuth key copies live on the heap
+/// allocator; Basic and API-key maps live in the bootstrap arena and only need
+/// their map deinitialized.
+pub fn deinit(self: *Self, allocator: std.mem.Allocator) void {
+    switch (self.mode) {
+        .OAuth => {
+            var it = self.pubKeys.iterator();
+            while (it.next()) |entry| {
+                freePubKey(allocator, entry.value_ptr.*);
+            }
+            self.pubKeys.deinit();
+        },
+        .Basic, .APIKey => {
+            self.keys.deinit();
+        },
+        .None => {},
+    }
+    allocator.destroy(self);
+}
+
 pub fn retrieveUserName(_: *Self, allocator: std.mem.Allocator, authHeader: []const u8) AuthError!?[]const u8 {
     const token = authToken(authHeader) orelse return AuthError.InvalidAuthToken;
 
@@ -436,10 +510,10 @@ pub fn refreshKeys(ctx: *Context) !void {
         ap.last_refresh_ms = now_ms;
         if (ok) {
             ap.refresh_failures = 0;
-            ap.last_refresh_ok = true;
+            ap.last_refresh_ok.store(true, .release);
         } else {
             ap.refresh_failures += 1;
-            ap.last_refresh_ok = false;
+            ap.last_refresh_ok.store(false, .release);
         }
     }
 
@@ -448,80 +522,42 @@ pub fn refreshKeys(ctx: *Context) !void {
         return ClientError.ServiceNotReachable;
     };
 
-    var req = try http.client.allocRequest(ctx.allocator, http.url.?);
-    defer req.deinit();
+    // Use a per-refresh arena for the HTTP response parse and request logs.
+    // The eager startup refresh runs on a context backed by the long-lived
+    // container allocator, so parsing there without a temporary arena would
+    // leak the JWKS document.
+    var local_arena = std.heap.ArenaAllocator.init(ctx.allocator);
+    defer local_arena.deinit();
+    var call_ctx = ctx.*;
+    call_ctx.allocator = local_arena.allocator();
+    const parsed = (try http.get(&call_ctx, publicKeys, "", null, null)) orelse {
+        return ClientError.ResponseParseFailed;
+    };
 
-    req.method = std.http.Method.GET;
-
-    var res = try req.getResponse(.{});
-    switch (res.status) {
-        404 => {
-            return ClientError.EntityNotFound;
-        },
-        500...600 => {
-            return ClientError.ServiceNotReachable;
-        },
-        else => {
-            // Other status codes proceed to body parsing.
-        },
-    }
-
-    const parsed = try res.json(
-        publicKeys,
-        ctx.allocator,
-        .{ .ignore_unknown_fields = true },
-    );
-    defer parsed.deinit();
-
-    // The `parsed` JSON document and every slice in `key` are owned by the
-    // response allocator and freed by `parsed.deinit()` below. Store heap copies
-    // instead of dangling slices, or later verification reads freed memory. Use
-    // the allocator that owns `pubKeys`.
-    for (parsed.value.keys) |key| {
-        const owned = publiKey{
-            .kid = ctx.container.bootstrap.dupe(u8, key.kid) catch |e| {
-                ctx.container.log.Err(ctx.container.allocator, "oauth refresh: dupe kid failed");
-                return e;
-            },
-            .kty = ctx.container.bootstrap.dupe(u8, key.kty) catch |e| {
-                ctx.container.log.Err(ctx.container.allocator, "oauth refresh: dupe kty failed");
-                return e;
-            },
-            .use = ctx.container.bootstrap.dupe(u8, key.use) catch |e| {
-                ctx.container.log.Err(ctx.container.allocator, "oauth refresh: dupe use failed");
-                return e;
-            },
-            .n = ctx.container.bootstrap.dupe(u8, key.n) catch |e| {
-                ctx.container.log.Err(ctx.container.allocator, "oauth refresh: dupe n failed");
-                return e;
-            },
-            .e = ctx.container.bootstrap.dupe(u8, key.e) catch |e| {
-                ctx.container.log.Err(ctx.container.allocator, "oauth refresh: dupe e failed");
-                return e;
-            },
-            .alg = ctx.container.bootstrap.dupe(u8, key.alg) catch |e| {
-                ctx.container.log.Err(ctx.container.allocator, "oauth refresh: dupe alg failed");
-                return e;
-            },
-        };
+    // `http.get` returns slices owned by the temporary arena above. Copy every
+    // key onto the heap allocator that owns `pubKeys`, and replace entries
+    // under the mutex so concurrent token validation never reads freed memory.
+    const allocator = ctx.container.allocator;
+    for (parsed.keys) |key| {
+        const owned = try dupePubKey(allocator, key);
+        errdefer freePubKey(allocator, owned);
         ap.mutex.lockUncancelable(ctx.io);
-        // Replace any prior copy for this kid and free the old one to avoid a leak.
+        defer ap.mutex.unlock(ctx.io);
         if (ap.pubKeys.fetchRemove(key.kid)) |old| {
-            freePubKey(ctx.container.bootstrap, old.value);
+            freePubKey(allocator, old.value);
         }
-        try ap.pubKeys.put(key.kid, owned);
-        ap.mutex.unlock(ctx.io);
+        try ap.pubKeys.put(owned.kid, owned);
     }
 
     ok = true;
-    ctx.info("oatuh keys refreshed");
+    ctx.info("oauth keys refreshed");
 }
 
 /// Report whether the last JWKS refresh succeeded. Wired as a custom health
 /// check so Kubernetes can fail the liveness probe when the IdP stays
 /// unreachable. The refresh cron keeps retrying with backoff in the meantime.
 pub fn jwksHealthy(self: *Self) bool {
-    return self.last_refresh_ok;
+    return self.last_refresh_ok.load(.acquire);
 }
 
 test "AuthMode.str returns correct strings" {
@@ -849,6 +885,8 @@ fn makeOAuthJwt(
 }
 
 fn makeOAuthProvider(alloc: std.mem.Allocator, container: *root.container, aud: ?[]const u8, iss: ?[]const u8) !AuthProvider {
+    // The validator locks the refresh mutex using the container I/O reactor.
+    container.io = std.testing.io;
     var pub_keys = std.StringHashMap(publiKey).init(alloc);
     try pub_keys.put("test-kid", publiKey{
         .kid = "test-kid",
@@ -865,6 +903,32 @@ fn makeOAuthProvider(alloc: std.mem.Allocator, container: *root.container, aud: 
         .expected_audience = aud,
         .expected_issuer = iss,
     };
+}
+
+test "dupePubKey / freePubKey replace loop does not leak old keys" {
+    const allocator = std.testing.allocator;
+    var map = std.StringHashMap(publiKey).init(allocator);
+    const source = publiKey{
+        .kid = "kid-1",
+        .kty = "RSA",
+        .use = "sig",
+        .n = "modulus",
+        .e = "AQAB",
+        .alg = "RS256",
+    };
+    for (0..3) |_| {
+        const owned = try dupePubKey(allocator, source);
+        errdefer freePubKey(allocator, owned);
+        if (map.fetchRemove(owned.kid)) |old| {
+            freePubKey(allocator, old.value);
+        }
+        try map.put(owned.kid, owned);
+    }
+    var it = map.iterator();
+    while (it.next()) |entry| {
+        freePubKey(allocator, entry.value_ptr.*);
+    }
+    map.deinit();
 }
 
 // Regression test for the signature-verification gate: a JWT with valid claims

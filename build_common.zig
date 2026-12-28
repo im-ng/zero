@@ -3,6 +3,30 @@ const builtin = @import("builtin");
 
 const Translator = @import("translate_c").Translator;
 
+/// Find a Homebrew OpenSSL prefix on macOS without hardcoding a Cellar
+/// version. `HOMEBREW_PREFIX` and `OPENSSL_PREFIX` override the search, and the
+/// `opt` symlinks stay valid across OpenSSL upgrades.
+fn macosOpensslPrefix(b: *std.Build) ?[]const u8 {
+    if (b.graph.environ_map.get("OPENSSL_PREFIX")) |prefix| {
+        return prefix;
+    }
+    const homebrew = b.graph.environ_map.get("HOMEBREW_PREFIX") orelse "/opt/homebrew";
+    const candidates = [_][]const u8{
+        b.fmt("{s}/opt/openssl@4", .{homebrew}),
+        b.fmt("{s}/opt/openssl@3", .{homebrew}),
+        b.fmt("{s}/opt/openssl", .{homebrew}),
+        "/usr/local/opt/openssl@4",
+        "/usr/local/opt/openssl@3",
+        "/usr/local/opt/openssl",
+    };
+    for (candidates) |prefix| {
+        const header = b.fmt("{s}/include/openssl/ssl.h", .{prefix});
+        std.Io.Dir.cwd().access(b.graph.io, header, .{}) catch continue;
+        return prefix;
+    }
+    return null;
+}
+
 /// Build-time feature flags. Each flag defaults to on for existing builds.
 pub const Features = struct {
     kafka: bool,
@@ -67,13 +91,14 @@ pub const Deps = struct {
         const protobuf = b.dependency("protobuf", .{});
         const zf = b.dependency("zf", .{ .target = target, .optimize = optimize });
 
-        const pgz = if (builtin.os.tag == .macos)
+        const macos_openssl_prefix = if (builtin.os.tag == .macos) macosOpensslPrefix(b) else null;
+        const pgz = if (macos_openssl_prefix) |prefix|
             b.dependency("pg", .{
                 .target = target,
                 .optimize = optimize,
                 .openssl = true,
-                .openssl_include_path = std.Build.LazyPath{ .cwd_relative = "/opt/homebrew/Cellar/openssl@4/4.1.0/include" },
-                .openssl_lib_path = std.Build.LazyPath{ .cwd_relative = "/opt/homebrew/Cellar/openssl@4/4.1.0/lib" },
+                .openssl_include_path = std.Build.LazyPath{ .cwd_relative = b.fmt("{s}/include", .{prefix}) },
+                .openssl_lib_path = std.Build.LazyPath{ .cwd_relative = b.fmt("{s}/lib", .{prefix}) },
                 .openssl_lib_name = "ssl",
             })
         else
@@ -108,8 +133,10 @@ pub const Deps = struct {
                     .options = .{ .use_pkg_config = .yes },
                 }},
             });
-            if (builtin.os.tag == .macos) {
-                t.addIncludePath(.{ .cwd_relative = "/usr/local/opt/openssl@3/include" });
+            if (macos_openssl_prefix) |prefix| {
+                t.addIncludePath(.{ .cwd_relative = b.fmt("{s}/include", .{prefix}) });
+            } else if (builtin.os.tag == .macos) {
+                t.addIncludePath(.{ .cwd_relative = "/usr/local/opt/openssl/include" });
             } else {
                 // Debian and Ubuntu put `opensslconf.h` in a multiarch
                 // directory. `translate-c` does not search it by default.

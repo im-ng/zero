@@ -39,6 +39,7 @@ pub fn runHook(
     // backs it and frees it at the end of this function.
     const res = root.context.makeSyntheticResponse(ca.allocator()) catch return .failed;
     var ctx = root.Context.init(ca.allocator(), container, null, res) catch return .failed;
+    defer ctx.cleanup();
     const context = &ctx;
     context.message = message;
 

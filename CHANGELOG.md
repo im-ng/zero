@@ -3,6 +3,45 @@
 All notable changes are tracked here. The full, linkable detail lives at
 [zerofmk.in](https://zerofmk.in). Version follows the framework's `build.zig.zon`.
 
+## [0.5.5-rc2] — release candidate
+
+Targets **Zig 0.17.0**. Second release candidate for the 0.5.5 line. This
+release hardens runtime teardown, OAuth key rotation, rate limiting and the
+outbox, and makes startup configuration errors fail fast.
+
+- **Context teardown** — `Context.cleanup` now rolls back SQL, releases the
+  per-request Postgres, MySQL and SQLite session, frees baggage and the CLI
+  parameter map, and is safe to call twice. Cron jobs, all pub/sub backends,
+  CLI commands, startup hooks, migrations, auth middleware and the eager OAuth
+  refresh all call it. Duplicated manual session cleanup is gone.
+- **OAuth/JWKS refresh** — Keys are allocated on the heap allocator and old
+  keys are freed on rotation, so they no longer exhaust the bootstrap arena.
+  Validators and the refresher both go through the mutex, and validation
+  verifies from a copied key so rotation cannot race a request. Refresh uses
+  the outbound service client (timeout, retry and circuit breaker apply) and a
+  temporary arena; `last_refresh_ok` is atomic and provider state is freed on
+  shutdown.
+- **HTTP services** — `App.addHttpService` now merges every explicit
+  `ServiceOptions` field, including `timeout_ms`, `max_retries`,
+  `retry_base_ms` and `rateLimiter`. Previously only auth and the circuit
+  breaker were copied from explicit options.
+- **Rate limiter** — The Redis mutex is no longer held while the next handler
+  runs. The memory map unlocks on every path, including allocation failure. A
+  failed `PEXPIRE` deletes the counter key instead of leaving a permanent
+  limit, and Redis rejections include `Retry-After`.
+- **Outbox and pub/sub retry** — Outbox updates use `CURRENT_TIMESTAMP` on
+  SQLite instead of `NOW()` and surface update failures. `publishRetrying`
+  rejects `attempts == 0` and uses the corrected `std.Io.sleep` call.
+- **Behavior change: fail fast** — Invalid cron schedules, unconfigured
+  subscription helpers, failed startup hooks and failed migrations now return
+  errors instead of logging and continuing. Subscription helpers return
+  `error.PubSubNotConfigured`; migrations return `error.MigrationFailed`.
+- **Build, examples and CI** — Homebrew OpenSSL is discovered through `opt`
+  symlinks and `HOMEBREW_PREFIX`/`OPENSSL_PREFIX` instead of a Cellar version
+  path. The `zero-proto` example imports the `protobuf` module it generates
+  against. CI coverage and baseline updates now run on pushes to `main` and
+  reference `README.md`; a representative example-build job was added.
+
 ## [0.5.5-rc1] — release candidate
 
 Targets **Zig 0.17.0**. Built from the hardened release pipeline: pinned to

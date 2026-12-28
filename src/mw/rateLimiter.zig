@@ -112,26 +112,48 @@ pub fn execute(self: *rateLimiter, req: *httpz.Request, res: *httpz.Response, ex
         var key_buf: [32]u8 = undefined;
         const redis_key = std.fmt.bufPrint(&key_buf, "rl:{x}", .{kh}) catch return executor.next();
         const win_ms = @as(i64, @intCast(@divTrunc(self.window_ns, 1_000_000)));
+        const Decision = enum { next, reject };
+        var decision: Decision = .next;
+        // A conservative Retry-After for the fixed window. The memory store
+        // computes the exact remaining time; Redis avoids a second round trip
+        // and reports the full window.
+        const retry_after: i64 = @max(1, @divFloor(win_ms + 999, 1000));
 
-        // INCR and PEXPIRE are one critical section on the shared socket. Lock
-        // the Redis mutex so concurrent requests cannot interleave RESP frames
-        // with KV or health commands.
-        self.rdz.?.mu.lockUncancelable(utils.io);
-        defer self.rdz.?.mu.unlock(utils.io);
-        const count = self.redis.?.send(i64, .{ "INCR", redis_key }) catch {
-            // Redis is unreachable. By default, fail open so a Redis outage does
-            // not take down the service. `fail_closed` reverses this.
-            if (self.fail_closed) {
-                reject(res);
-                return;
+        // INCR and PEXPIRE are one critical section on the shared socket. Do
+        // not hold the Redis mutex across `executor.next()`: the route handler
+        // can use Redis KV or another Redis command and would deadlock on the
+        // same non-reentrant mutex.
+        {
+            self.rdz.?.mu.lockUncancelable(utils.io);
+            defer self.rdz.?.mu.unlock(utils.io);
+            if (self.redis.?.send(i64, .{ "INCR", redis_key })) |count| {
+                if (count == 1) {
+                    self.redis.?.send(void, .{ "PEXPIRE", redis_key, win_ms }) catch {
+                        // A key without an expiry stays above the limit forever.
+                        // Remove it so the next request starts a fresh window. The
+                        // delete is best-effort; the request policy below decides
+                        // whether a Redis failure fails open or closes.
+                        self.redis.?.send(void, .{ "DEL", redis_key }) catch {};
+                        if (self.fail_closed) {
+                            decision = .reject;
+                        }
+                    };
+                }
+                if (decision == .next and count > self.limit) {
+                    decision = .reject;
+                }
+            } else |_| {
+                // Redis is unreachable. By default, fail open so a Redis outage
+                // does not take down the service. `fail_closed` reverses this.
+                if (self.fail_closed) {
+                    decision = .reject;
+                }
             }
-            return executor.next();
-        };
-        if (count == 1) {
-            self.redis.?.send(void, .{ "PEXPIRE", redis_key, win_ms }) catch {};
         }
-        if (count > self.limit) {
+
+        if (decision == .reject) {
             reject(res);
+            try setRetryAfter(req.arena, res, retry_after);
             return;
         }
         return executor.next();
@@ -139,56 +161,60 @@ pub fn execute(self: *rateLimiter, req: *httpz.Request, res: *httpz.Response, ex
 
     const key = self.keyFor(req) orelse return executor.next();
     const now = utils.nowMonotonic().nanoseconds;
+    const Decision = enum { next, reject };
+    var decision: Decision = .next;
+    var retry_after: i64 = 1;
 
-    self.mu.lockUncancelable(utils.io);
-    if (self.buckets.count() >= max_entries) {
-        // The map is at capacity. Evict expired windows first. Otherwise a
-        // long-lived server fills the map with stale keys and stops limiting new
-        // ones.
-        var expired: std.ArrayList(u64) = .empty;
-        defer expired.deinit(self.allocator);
-        var sweep = self.buckets.iterator();
-        while (sweep.next()) |e| {
-            if ((now - e.value_ptr.*.reset_at) >= self.window_ns) {
-                try expired.append(self.allocator, e.key_ptr.*);
+    {
+        self.mu.lockUncancelable(utils.io);
+        // The defer guarantees the mutex is released on every path, including
+        // an allocation error while evicting expired buckets.
+        defer self.mu.unlock(utils.io);
+
+        if (self.buckets.count() >= max_entries) {
+            // The map is at capacity. Evict expired windows first. Otherwise a
+            // long-lived server fills the map with stale keys and stops limiting
+            // new ones.
+            var expired: std.ArrayList(u64) = .empty;
+            defer expired.deinit(self.allocator);
+            var sweep = self.buckets.iterator();
+            while (sweep.next()) |e| {
+                if ((now - e.value_ptr.*.reset_at) >= self.window_ns) {
+                    try expired.append(self.allocator, e.key_ptr.*);
+                }
+            }
+            for (expired.items) |k| {
+                _ = self.buckets.remove(k);
             }
         }
-        for (expired.items) |k| {
-            _ = self.buckets.remove(k);
-        }
+
         if (self.buckets.count() >= max_entries) {
-            self.mu.unlock(utils.io);
             // Still at capacity. Fail open by default for availability;
             // `fail_closed` rejects so an overflowing map cannot be bypassed.
             if (self.fail_closed) {
-                reject(res);
-                return;
+                decision = .reject;
             }
-            return executor.next();
+        } else if (self.buckets.getOrPut(key)) |gop| {
+            if (!gop.found_existing or (now - gop.value_ptr.*.reset_at) >= self.window_ns) {
+                gop.value_ptr.* = .{ .count = 0, .reset_at = now };
+            }
+            gop.value_ptr.*.count += 1;
+            // Seconds remaining in the window, for the Retry-After header. The
+            // window resets at `reset_at + window_ns`. The old code used
+            // `reset_at - now`, which is <= 0 and always reported 1s.
+            const remaining_ns: i128 = (gop.value_ptr.*.reset_at + self.window_ns) - now;
+            retry_after = @intCast(@max(1, @divTrunc(remaining_ns + 999_999_999, 1_000_000_000)));
+            if (gop.value_ptr.*.count > self.limit) {
+                decision = .reject;
+            }
+        } else |_| {
+            if (self.fail_closed) {
+                decision = .reject;
+            }
         }
     }
 
-    const gop = self.buckets.getOrPut(key) catch {
-        self.mu.unlock(utils.io);
-        if (self.fail_closed) {
-            reject(res);
-            return;
-        }
-        return executor.next();
-    };
-    if (!gop.found_existing or (now - gop.value_ptr.*.reset_at) >= self.window_ns) {
-        gop.value_ptr.* = .{ .count = 0, .reset_at = now };
-    }
-    gop.value_ptr.*.count += 1;
-    const over = gop.value_ptr.*.count > self.limit;
-    // Seconds remaining in the window, for the Retry-After header. The window
-    // resets at `reset_at + window_ns`. The old code used `reset_at - now`, which
-    // is <= 0 and always reported 1s.
-    const remaining_ns: i128 = (gop.value_ptr.*.reset_at + self.window_ns) - now;
-    const retry_after: i64 = @intCast(@max(1, @divTrunc(remaining_ns + 999_999_999, 1_000_000_000)));
-    self.mu.unlock(utils.io);
-
-    if (over) {
+    if (decision == .reject) {
         reject(res);
         try setRetryAfter(req.arena, res, retry_after);
         return;
@@ -249,4 +275,34 @@ fn isTrustedPeer(self: *const rateLimiter, req: *httpz.Request) bool {
         if (std.mem.eql(u8, bare, tp)) return true;
     }
     return false;
+}
+
+test "rateLimiter: memory limit rejects with Retry-After after the window" {
+    const t = httpz.testing;
+    var testing = t.init(.{});
+    defer testing.deinit();
+
+    var rl = try rateLimiter.init(.{
+        .allocator = testing.arena,
+        .enabled = true,
+        .limit = 1,
+        .window_ms = 1000,
+    });
+    defer rl.deinit();
+
+    var calls: usize = 0;
+    const Exec = struct {
+        calls: *usize,
+        fn next(self: @This()) !void {
+            self.calls.* += 1;
+        }
+    };
+
+    try rl.execute(testing.req, testing.res, Exec{ .calls = &calls });
+    try std.testing.expectEqual(@as(usize, 1), calls);
+
+    try rl.execute(testing.req, testing.res, Exec{ .calls = &calls });
+    try std.testing.expectEqual(@as(usize, 1), calls);
+    try testing.expectStatusCode(.too_many_requests);
+    try testing.expectHeader("Retry-After", "1");
 }

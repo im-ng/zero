@@ -62,9 +62,10 @@ pub fn addCron(
         @ptrCast(slot),
         runHook,
     ) catch |err| {
-        // A bad schedule was also logged by addCron before this change.
+        // A bad schedule or allocation failure must fail registration instead of
+        // logging success for a job that will never run.
         self.container.log.any(err);
-        return;
+        return err;
     };
 
     try self.slots.append(slot);
@@ -109,6 +110,7 @@ fn runHook(userdata: ?*anyopaque) anyerror!void {
             container.log.any(err);
             continue;
         };
+        defer ctx.cleanup();
 
         slot.hook(&ctx) catch |err| {
             container.log.any(err);

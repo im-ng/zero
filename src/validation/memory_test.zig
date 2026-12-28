@@ -62,6 +62,7 @@ test "http request context reclaims all allocations via req.arena" {
             _ = buf;
             const msg = try utils.combine(ctx.allocator, "request {d} handled", .{i});
             _ = msg;
+            ctx.cleanup();
         }
         req_arena.deinit();
     }
@@ -92,6 +93,7 @@ test "cron job context reclaims all allocations via per-job child arena" {
             _ = buf;
             const msg = try utils.combine(ctx.allocator, "cron job {d} ran", .{i});
             _ = msg;
+            ctx.cleanup();
         }
         child.deinit();
         alloc.destroy(child);

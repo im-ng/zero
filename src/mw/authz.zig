@@ -58,7 +58,7 @@ pub fn execute(self: *const authz, req: *httpz.Request, res: *httpz.Response, ex
                     Context.init(req.arena, self.container.?, req, res) catch null
                 else
                     null;
-                defer if (kv_ctx) |*c| req.arena.destroy(c);
+                defer if (kv_ctx) |*c| c.cleanup();
                 const kv_ctx_ptr: ?*root.Context = if (kv_ctx) |*c| c else null;
 
                 // Any validation failure is an authentication failure: deny and
@@ -86,7 +86,7 @@ pub fn execute(self: *const authz, req: *httpz.Request, res: *httpz.Response, ex
                     Context.init(req.arena, self.container.?, req, res) catch null
                 else
                     null;
-                defer if (kv_ctx) |*c| req.arena.destroy(c);
+                defer if (kv_ctx) |*c| c.cleanup();
                 const kv_ctx_ptr: ?*root.Context = if (kv_ctx) |*c| c else null;
 
                 // As in Basic, any validation error denies. A missing

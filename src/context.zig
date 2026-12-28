@@ -266,13 +266,14 @@ pub const Context = struct {
         self.allocator.destroy(self);
     }
 
-    /// Tear down a request context. HTTP handlers call this via
-    /// `defer ctx.cleanup()`. Roll back a transaction left open by this request
-    /// so a handler error cannot leak it onto a pooled connection, and free W3C
-    /// baggage. On DuckDB and DuckGres, every request shares transaction state,
-    /// so roll back only a transaction this request opened. Do not free
-    /// request-arena memory here: httpz resets the arena after the handler
-    /// returns, so freeing it here would double-free.
+    /// Tear down a context. HTTP handlers call this via `defer ctx.cleanup()`.
+    /// Roll back a transaction this context left open, release its per-request
+    /// SQL session, free W3C baggage, and free the CLI parameter map. On DuckDB
+    /// and DuckGres every request shares transaction state, so roll back only a
+    /// transaction this handle opened. Do not free request-arena memory here:
+    /// httpz resets the arena after the handler returns, so freeing it here would
+    /// double-free. Safe to call twice: the SQL handle is reset to the
+    /// unconfigured one and the parameter map is reinitialized empty.
     pub fn cleanup(self: *Context) void {
         // An open transaction would leak its pinned pool connection when the
         // request arena resets. The per-request session frees before
@@ -284,10 +285,40 @@ pub const Context = struct {
             self.container.ClickHouse != null or self.container.DuckGres != null;
         if (has_sql) {
             self.SQL.rollback();
+            self.releaseSqlSession();
+            // Mark the handle torn down so a second cleanup call is a no-op
+            // instead of rolling back or freeing a released session.
+            self.SQL = root.Datasource.unconfigured();
         }
         if (self.baggage) |*b| {
             b.deinit();
             self.baggage = null;
+        }
+        self.params.deinit();
+        self.params = std.StringHashMap([]const u8).init(self.allocator);
+    }
+
+    /// Free a heap-owned per-request Postgres, MySQL or SQLite session. Session
+    /// structs allocated from a request arena are released by the allocator's
+    /// no-op free; heap contexts (CLI, cron, pubsub, websocket) must free them
+    /// here because their allocator outlives the context. DuckDB, DuckGres and
+    /// ClickHouse reuse the shared container handle, so never destroy those.
+    fn releaseSqlSession(self: *Context) void {
+        if (self.SQL.dialect == .none) {
+            return;
+        }
+        const container = self.container;
+        if (container.SQL != null) {
+            const session: *root.SQL = @ptrCast(@alignCast(self.SQL.ptr));
+            self.allocator.destroy(session);
+        } else if (container.MySQL != null) {
+            const session: *root.MySQL = @ptrCast(@alignCast(self.SQL.ptr));
+            self.allocator.destroy(session);
+        } else if (container.SQLite != null) {
+            if (comptime build_options.sqlite) {
+                const session: *root.SQLite = @ptrCast(@alignCast(self.SQL.ptr));
+                self.allocator.destroy(session);
+            }
         }
     }
 
@@ -356,7 +387,8 @@ pub const Context = struct {
 
     /// Return a registered HTTP service client by name.
     pub fn getService(self: *Context, svc: []const u8) ?*zeroClient {
-        return self.container.services.?.get(svc);
+        const services = self.container.services orelse return null;
+        return services.get(svc);
     }
 
     /// Look up a named KV store from `App.addKVStore`. The default store is also

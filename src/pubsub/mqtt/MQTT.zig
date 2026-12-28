@@ -220,6 +220,7 @@ fn consume(self: *Self, subscriber: mqSubscriber) !void {
                     self.container.log.Any(self.container.allocator, err);
                     continue;
                 };
+                defer ctx.cleanup();
                 const context = &ctx;
 
                 var message = mqMessage{

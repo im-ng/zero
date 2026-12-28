@@ -160,6 +160,7 @@ fn dispatch(self: *Self, subject: []const u8, payload: []const u8, hook: *const 
         self.container.log.Any(self.container.allocator, err);
         return;
     };
+    defer ctx.cleanup();
     const context = &ctx;
 
     var message = natsMessage{

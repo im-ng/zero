@@ -37,7 +37,6 @@ handler: root.handler.Handler = undefined,
 router: *httpz.Router(*root.handler.Handler, *const fn (*root.Context) anyerror!void) = undefined,
 buffer: [1024]u8 = undefined,
 provider: ?*root.AuthProvider = undefined,
-refresherThread: ?std.Thread = undefined,
 
 fn configIntOr(comptime T: type, container: *root.container, key: []const u8, default: T) T {
     const raw = container.config.getAsInt(key) catch 0;
@@ -267,6 +266,7 @@ pub fn create(allocator: std.mem.Allocator, container: *root.container) !*server
 
     if (hzs.provider) |p| {
         container.authProvider = p;
+        container.has_auth_provider = true;
     }
 
     return hzs;
@@ -336,10 +336,12 @@ fn loadAuthProviderConfig(self: *Self) anyerror!?*authProvider {
             const refreshAt = try std.fmt.parseInt(i16, refreshInterval, 10);
 
             provider = try authProvider.create(self.container, .OAuth);
-            provider.?.mutex = .init;
             provider.?.pathUrl = jwksUrl;
             provider.?.refreshInterval = refreshAt;
-            provider.?.pubKeys = std.StringHashMap(PubKey).init(self.container.bootstrap);
+            // Key strings and map buckets live on the heap allocator so a
+            // refresh can free the previous keys instead of leaking them into
+            // the non-reclaiming bootstrap arena.
+            provider.?.pubKeys = std.StringHashMap(PubKey).init(self.container.allocator);
 
             const oauth_aud = self.container.config.getOrDefault("OAUTH_AUDIENCE", "");
             provider.?.expected_audience = if (oauth_aud.len == 0) null else oauth_aud;
@@ -416,16 +418,4 @@ fn parseMaxConcurrent(config: *root.config) u32 {
     }
 
     return std.fmt.parseInt(u32, raw, 10) catch constants.DEFAULT_INBOUND_MAX_CONCURRENT;
-}
-
-fn registerRefresherThread(self: *Self, provider: *authProvider) !void {
-    switch (provider.mode) {
-        .OAuth => {
-            self.refresherThread = Thread.spawn(.{}, authProvider.refreshKeys, .{provider}) catch |err| {
-                self.container.log.any(err);
-                return;
-            };
-        },
-        else => {},
-    }
 }

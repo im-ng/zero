@@ -125,7 +125,7 @@ jobs:
           fi
 
       - name: Update README with coverage
-        if: github.event.pull_request.merged == true
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
           NEW_COVERAGE=$(jq -r '.percent_covered' zig-out/kcov/test/coverage.json | cut -d. -f1)
           echo "Updating coverage to ${NEW_COVERAGE}%"
@@ -136,16 +136,16 @@ jobs:
           else
             COLOR="yellow"
           fi
-          sed -i "s/Coverage-[0-9]*\.[0-9]*-[a-z]*/Coverage-${NEW_COVERAGE}-${COLOR}/; s/Coverage-[0-9]*%-[a-z]*/Coverage-${NEW_COVERAGE}-${COLOR}/" readme.md
+          sed -i "s/Coverage-[0-9]*\.[0-9]*-[a-z]*/Coverage-${NEW_COVERAGE}-${COLOR}/; s/Coverage-[0-9]*%-[a-z]*/Coverage-${NEW_COVERAGE}-${COLOR}/" README.md
   
           git config --global --add safe.directory /__w/zero/zero
           git config --global user.name "im-ng"
           git config --global user.email "2039564+im-ng@users.noreply.github.com"
-          git add readme.md
-          git commit -m "chore: update coverage to $COVERAGE%" || echo "No changes to commit"
+          git add README.md
+          git commit -m "chore: update coverage to ${NEW_COVERAGE}%" || echo "No changes to commit"
 
       - name: Push coverage update
-        if: github.event.pull_request.merged == true
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
           git push
 
@@ -231,7 +231,7 @@ jobs:
           path: zig-out/bench/report.json
 
       - name: Update baseline on merge
-        if: github.event.pull_request.merged == true
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
           cp zig-out/bench/report.json bench/baseline.json
           git config --global --add safe.directory /__w/zero/zero
@@ -240,3 +240,27 @@ jobs:
           git add bench/baseline.json
           git commit -m "chore: update bench baseline" || echo "No changes to commit"
           git push
+
+  build_examples:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    container:
+      image: imng/zero-kcov:0.3.5@sha256:a300ff4f0827edbcfb71b2d7243e850a2f5f9695c4fd9072063d690bc349b54e
+      options: --security-opt seccomp=unconfined
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set Zig 0.17.0 as active
+        run: zig version
+
+      # These cover the framework paths that unit tests import lazily: App
+      # setup, SQLite, cron, pub/sub, outbound services, auth, and CLI.
+      - name: Build representative examples
+        run: |
+          set -euo pipefail
+          for ex in zero-basic zero-hello-sqlite zero-cronz zero-pubsub-subscriber zero-service-client zero-auth zero-cli zero-proto zero-migration; do
+            echo "==> building examples/$ex"
+            (cd "examples/$ex" && zig build --summary all)
+          done
