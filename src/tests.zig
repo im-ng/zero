@@ -90,4 +90,5 @@ comptime {
     _ = @import("autocrud.zig");
     _ = @import("graphql.zig");
     _ = @import("filestore/local.zig");
+    _ = @import("mw/rateLimiter.zig");
 }

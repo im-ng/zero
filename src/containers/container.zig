@@ -403,6 +403,10 @@ otel: *root.otel.Provider = undefined,
 /// Transactional-outbox configuration (null until App.addOutbox is called).
 outbox_options: ?root.outbox.Options = null,
 authProvider: *root.AuthProvider = undefined,
+/// True once `httpServer` wired `authProvider`. The field is a raw pointer
+/// because Context stores it by value; this flag tells `destroy` whether the
+/// pointer is valid to free.
+has_auth_provider: bool = false,
 
 /// Optional role-based access control registry, wired into the rbac middleware.
 rbac: ?*root.rbac.RBAC = null,
@@ -657,6 +661,14 @@ pub fn destroy(self: *Self) void {
     self.Nats = null;
     self.Redis = null;
     self.pubSub = null;
+
+    // Auth provider keys and the provider struct are heap-owned once wired.
+    // Free them before the allocator is torn down; the bootstrap-backed Basic
+    // and API-key maps only need their map deinitialized.
+    if (self.has_auth_provider) {
+        self.authProvider.deinit(allocator);
+        self.has_auth_provider = false;
+    }
 
     // Config and logger only wrap borrowed pointers (the env map and io), so
     // freeing the structs is sufficient.

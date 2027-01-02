@@ -95,13 +95,20 @@ pub const Interface = struct {
         payload: []const u8,
         opts: RetryOptions,
     ) !void {
+        // Zero attempts used to skip the loop body and report success without
+        // publishing. Reject an empty retry policy instead of dropping messages.
+        if (opts.attempts == 0) {
+            return error.InvalidRetryAttempts;
+        }
         var attempt: usize = 0;
         while (attempt < opts.attempts) : (attempt += 1) {
             self.vtable.publish(self.ptr, subject, payload, null) catch |err| {
                 if (attempt + 1 < opts.attempts and opts.backoff_ms > 0) {
-                    std.Io.Timeout.sleep(
-                        .{ .duration = std.Io.Duration.fromMilliseconds(opts.backoff_ms) },
+                    const backoff_ms: i64 = @intCast(opts.backoff_ms);
+                    std.Io.sleep(
                         io,
+                        std.Io.Duration.fromMilliseconds(backoff_ms),
+                        .awake,
                     ) catch {};
                 }
                 if (attempt + 1 >= opts.attempts) return err;
@@ -165,4 +172,12 @@ test "an unconfigured handle fails every call with PubSubNotConfigured" {
     try std.testing.expectError(error.PubSubNotConfigured, ps.publish("orders", "{}"));
     try std.testing.expectError(error.PubSubNotConfigured, ps.publishWithKey("orders", "{}", "k"));
     try std.testing.expectError(error.PubSubNotConfigured, ps.subscribe("orders", Hook.hook));
+}
+
+test "publishRetrying rejects zero attempts instead of reporting success" {
+    const ps = Interface.unconfigured();
+    try std.testing.expectError(
+        error.InvalidRetryAttempts,
+        ps.publishRetrying(std.testing.io, "orders", "{}", .{ .attempts = 0, .backoff_ms = 0 }),
+    );
 }

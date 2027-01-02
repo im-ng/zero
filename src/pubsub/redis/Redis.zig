@@ -381,6 +381,7 @@ fn runHook(self: *Self, hook: *const fn (*root.Context) anyerror!void, channel: 
     // The per-message arena backs the response and frees it when `ca` deinits.
     const res = root.context.makeSyntheticResponse(ca.allocator()) catch return;
     var ctx = Context.init(ca.allocator(), self.container, null, res) catch return;
+    defer ctx.cleanup();
     const context = &ctx;
 
     var message = root.redisMessage{

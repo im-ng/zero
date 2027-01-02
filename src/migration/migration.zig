@@ -57,23 +57,7 @@ pub fn run(self: *Self) anyerror!void {
         self.response,
     );
     const ctx = &context;
-
-    // The migration context is stack-allocated and torn down at the end of this
-    // function, so free the heap-allocated Postgres or MySQL session it holds.
-    // SQLite, DuckDB and ClickHouse reuse a borrowed connection and need no
-    // cleanup. The per-request arena does the same for HTTP traffic by resetting.
-    defer {
-        // Postgres and MySQL each hand the migration context its own heap
-        // session (borrowing the shared pool); free it here. `destroy` must
-        // match the concrete session type because it sizes the free from it.
-        if (self.container.SQL != null) {
-            const session = @as(*root.SQL, @ptrCast(@alignCast(ctx.SQL.ptr)));
-            ctx.allocator.destroy(session);
-        } else if (self.container.MySQL != null) {
-            const session = @as(*root.MySQL, @ptrCast(@alignCast(ctx.SQL.ptr)));
-            ctx.allocator.destroy(session);
-        }
-    }
+    defer ctx.cleanup();
 
     const relational_configured = self.container.SQL != null or self.container.MySQL != null or self.container.SQLite != null or self.container.DuckDB != null or self.container.ClickHouse != null or self.container.DuckGres != null;
     const nosql_configured = self.container.NoSQL != null;
@@ -105,6 +89,8 @@ pub fn run(self: *Self) anyerror!void {
         try nosqlMigrator.checkAndCreateMigrationTable(ctx);
         nosql_last = try nosqlMigrator.lastMigration(ctx);
     }
+
+    var failed = false;
 
     for (self.keys.items) |key| {
         const keyAsString = try std.fmt.allocPrint(
@@ -155,6 +141,7 @@ pub fn run(self: *Self) anyerror!void {
 
                 ctx.SQL.begin() catch |err| {
                     ctx.any(err);
+                    failed = true;
                     continue;
                 };
 
@@ -166,6 +153,7 @@ pub fn run(self: *Self) anyerror!void {
                     // so the next run retries it instead of masking it as UP and
                     // skipping it forever.
                     ctx.SQL.rollback();
+                    failed = true;
                     continue;
                 };
 
@@ -174,12 +162,14 @@ pub fn run(self: *Self) anyerror!void {
                 _ = sqlMigrator.insertMigration(ctx, m, duration) catch |err| {
                     ctx.any(err);
                     ctx.SQL.rollback();
+                    failed = true;
                     continue;
                 };
 
                 ctx.SQL.commit() catch |err| {
                     ctx.any(err);
                     ctx.SQL.rollback();
+                    failed = true;
                     continue;
                 };
 
@@ -196,6 +186,7 @@ pub fn run(self: *Self) anyerror!void {
                     // NoSQL and CQL have no transactions, so a failed migration
                     // is left unrecorded (retried on the next run) instead of
                     // rolled back.
+                    failed = true;
                     continue;
                 };
 
@@ -203,12 +194,19 @@ pub fn run(self: *Self) anyerror!void {
 
                 nosqlMigrator.insertMigration(ctx, m, duration) catch |err| {
                     ctx.any(err);
+                    failed = true;
                     continue;
                 };
 
                 self.migrationCompleted(ctx, m);
             }
         }
+    }
+
+    // A failed migration must stop startup instead of serving with a partially
+    // applied schema.
+    if (failed) {
+        return error.MigrationFailed;
     }
 }
 

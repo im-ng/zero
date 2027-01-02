@@ -67,8 +67,10 @@ pub const Couchbase = struct {
         }
 
         // Build the JSON request body; let std.json escape the statement.
+        // `request_plus` makes a list after a write observe the new document.
         var obj = std.json.ObjectMap.empty;
         try obj.put(ctx.allocator, "statement", std.json.Value{ .string = statement });
+        try obj.put(ctx.allocator, "scan_consistency", std.json.Value{ .string = "request_plus" });
         const body = try std.json.Stringify.valueAlloc(ctx.allocator, std.json.Value{ .object = obj }, .{});
         defer ctx.allocator.free(body);
         req.body(body);

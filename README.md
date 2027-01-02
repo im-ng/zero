@@ -28,11 +28,11 @@
 > Zero is pre-1.0 and releases often as the core API settles. For production today,
 > pin the `stable-*` branch or a tagged release; `0.5.5` is the target where the
 > public API is considered stable enough for production load. The current
-> candidate is **v0.5.5-rc1**.
+> candidate is **v0.5.5-rc2**.
 
 | Branch            | Zero Version | Zig Support | Use it for      |
 | ----------------- | ------------ | ----------- | --------------- |
-| **main**          | 0.5.5-rc1    | 0.17.0      | latest features |
+| **main**          | 0.5.5-rc2    | 0.17.0      | latest features |
 | **stable-0.16.0** | 0.5.3        | 0.16.0      | stable features |
 | **stable-0.15.2** | 0.0.3        | 0.15.2      | older toolchain |
 
@@ -142,11 +142,28 @@ Start with [Getting Started](https://zerofmk.in/started) or jump straight to the
 
 See [feature parity](https://zerofmk.in/parity) for the full roadmap.
 
-## What's New in 0.5.5-rc1
+## What's New in 0.5.5-rc2
 
-Zero 0.5.5-rc1 is a release candidate for the 0.5.5 line and requires Zig
-0.17.0. Full detail is in the
+Zero 0.5.5-rc2 is the second release candidate for the 0.5.5 line and requires
+Zig 0.17.0. Full detail is in the
 [release notes](https://zerofmk.in/release-notes.html).
+
+- **Context teardown everywhere**: Cron jobs, pub/sub handlers, CLI commands,
+  startup hooks, migrations and OAuth refresh now run the full `Context.cleanup`
+  path and release per-request SQL sessions.
+- **OAuth/JWKS rotation fixed**: Keys are heap-owned and freed on rotation,
+  validation and refresh share one mutex, and the refresher uses the outbound
+  service client's timeout and retries.
+- **Service options, rate limiter and outbox**: Explicit `ServiceOptions` are
+  merged completely. The Redis limiter no longer holds its mutex across the
+  handler, and outbox updates use SQLite-safe timestamps.
+- **Fail-fast startup**: Invalid cron schedules, unconfigured subscriptions,
+  failed startup hooks and failed migrations now return errors.
+- **Build and examples**: Homebrew OpenSSL discovery no longer hardcodes a
+  Cellar version, `zero-proto` builds again, and CI builds representative
+  examples.
+
+The rc1 changes below are also part of 0.5.5:
 
 - **Breaking: camelCase public names**: `Context`, `App` and the pub/sub
   interface now use camelCase. For example, `ctx.Param` is now `ctx.cliParam`,
@@ -452,7 +469,7 @@ ENTRYPOINT ["/app"]
 
 | Branch            | Version               | Remarks            |
 | ----------------- | --------------------- | ------------------ |
-| **main**          | 0.5.5-rc1             | Zig 0.17.0         |
+| **main**          | 0.5.5-rc2             | Zig 0.17.0         |
 | **v0.5.3**        | Stable | Zig 0.16.0         |
 | **stable-0.15.2** | 0.0.3  | Legacy/Handwritten |
 

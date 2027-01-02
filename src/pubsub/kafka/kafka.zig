@@ -264,6 +264,7 @@ pub fn publishOnSubject(self: *Self, subject: []const u8, payload: []const u8, k
         self.container.log.any(err);
         return;
     };
+    defer ctx.cleanup();
     const context = &ctx;
 
     const topic = self.getTopicHandler(context, subject) catch |err| {
@@ -413,6 +414,7 @@ fn subscriptions(self: *Self) !void {
                 self.container.log.Any(self.container.allocator, err);
                 continue;
             };
+            defer ctx.cleanup();
             const context = &ctx;
 
             // Dispatch to the subscriber that registered this topic. With no

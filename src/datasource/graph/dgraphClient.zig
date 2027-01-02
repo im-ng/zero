@@ -4,7 +4,7 @@ const zul = root.zul;
 const utils = root.utils;
 
 /// Dgraph REST client over `zul`, with no external driver. Covers the Dgraph
-/// HTTP API: `POST /query` (GraphQL or DQL) and `POST /mutate` (JSON or RDF
+/// HTTP API: `POST /query` (DQL) and `POST /mutate?commitNow=true` (JSON or RDF
 /// mutation). Send the optional `X-Dgraph-AccessToken` header when an API key is
 /// configured. Mirrors `datasource/search/meiliClient.zig`.
 pub const Client = struct {
@@ -59,7 +59,7 @@ pub const Client = struct {
         var req = try self.http.allocRequest(ctx.allocator, url);
         defer req.deinit();
         req.method = .POST;
-        try req.header("content-type", "application/graphql");
+        try req.header("content-type", "application/dql");
         try req.header("accept", "application/json");
         try self.applyAuth(&req);
         req.body(q);
@@ -80,7 +80,7 @@ pub const Client = struct {
     /// body, owned by `ctx.allocator`. The caller must free it.
     pub fn mutate(self: *Client, ctx: *root.Context, m: []const u8) ![]const u8 {
         self.resetLast();
-        const url = try std.fmt.allocPrint(ctx.allocator, "{s}/mutate", .{self.base_url});
+        const url = try std.fmt.allocPrint(ctx.allocator, "{s}/mutate?commitNow=true", .{self.base_url});
         defer ctx.allocator.free(url);
 
         var req = try self.http.allocRequest(ctx.allocator, url);

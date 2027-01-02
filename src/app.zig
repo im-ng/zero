@@ -381,13 +381,13 @@ pub fn runCmd(self: *App, args: std.process.Args) !void {
     // Run startup hooks (e.g. migrations) before the command body.
     if (self.startupHook) |hook| {
         var hctx = try root.Context.initCli(self.allocator, self.container);
-        defer hctx.params.deinit();
+        defer hctx.cleanup();
         try hook(&hctx);
     }
 
     // Build the command context and parse the remaining args into params.
     var ctx = try root.Context.initCli(self.allocator, self.container);
-    defer ctx.params.deinit();
+    defer ctx.cleanup();
     while (it.next()) |raw| {
         const arg = raw;
         if (std.mem.startsWith(u8, arg, "--")) {
@@ -550,21 +550,7 @@ fn runStartupHooks(self: *App) !void {
     const _req: ?*httpz.Request = null;
     const _res: *httpz.Response = undefined;
     var context = try Context.init(self.container.allocator, self.container, _req, _res);
-    // The startup `Context` is not request-scoped, so the container allocator
-    // owns its SQL session. Free it for whichever SQL backend is wired; SQLite
-    // and MySQL sessions leaked here before.
-    defer {
-        const allocator = self.container.allocator;
-        if (self.container.SQL != null) {
-            allocator.destroy(@as(*root.SQL, @ptrCast(@alignCast(context.SQL.ptr))));
-        } else if (self.container.MySQL != null) {
-            allocator.destroy(@as(*root.MySQL, @ptrCast(@alignCast(context.SQL.ptr))));
-        } else if (self.container.SQLite != null) {
-            if (comptime build_options.sqlite) {
-                allocator.destroy(@as(*root.SQLite, @ptrCast(@alignCast(context.SQL.ptr))));
-            }
-        }
-    }
+    defer context.cleanup();
 
     if (self.startupHook) |hook| {
         hook(&context) catch |err| {
@@ -575,6 +561,9 @@ fn runStartupHooks(self: *App) !void {
             context.info(buffer);
 
             context.any(err);
+            // A failed startup hook leaves migrations or schema setup incomplete.
+            // Stop startup instead of serving with a half-initialized app.
+            return err;
         };
     }
 }
@@ -1156,29 +1145,72 @@ pub fn runMigrations(self: *App) !void {
     self.migrations.run() catch |err| switch (err) {
         error.InvalidCharacter => {
             std.debug.print("{any}", .{err});
+            return err;
         },
         else => {
             self.container.log.err("migration execution error");
             self.container.log.any(err);
+            return err;
         },
     };
 }
 
-pub fn addHttpService(self: *App, name: []const u8, address: []const u8, opts: zeroClient.ServiceOptions) !void {
-    var resolved = zeroClient.fromEnv(self.container, name);
+/// Copy every explicit `ServiceOptions` override onto the environment-derived
+/// defaults. Every option field must be merged here; dropping one silently
+/// ignores a caller's timeout, retry, or limiter setting.
+fn mergeServiceOptions(resolved: zeroClient.ServiceOptions, opts: zeroClient.ServiceOptions) zeroClient.ServiceOptions {
+    var merged = resolved;
     if (opts.auth != null) {
-        resolved.auth = opts.auth;
+        merged.auth = opts.auth;
     }
-
     if (opts.circuitBreaker != null) {
-        resolved.circuitBreaker = opts.circuitBreaker;
+        merged.circuitBreaker = opts.circuitBreaker;
     }
+    if (opts.rateLimiter != null) {
+        merged.rateLimiter = opts.rateLimiter;
+    }
+    if (opts.timeout_ms != null) {
+        merged.timeout_ms = opts.timeout_ms;
+    }
+    if (opts.max_retries != null) {
+        merged.max_retries = opts.max_retries;
+    }
+    if (opts.retry_base_ms != null) {
+        merged.retry_base_ms = opts.retry_base_ms;
+    }
+    return merged;
+}
+
+// Private helper test: verifies every explicit override survives the merge.
+test "mergeServiceOptions keeps all explicit service overrides" {
+    const env = zeroClient.ServiceOptions{
+        .timeout_ms = 1000,
+        .max_retries = 1,
+        .retry_base_ms = 100,
+    };
+    const explicit = zeroClient.ServiceOptions{
+        .timeout_ms = 5000,
+        .max_retries = 2,
+        .retry_base_ms = 500,
+        .rateLimiter = .{ .allocator = std.testing.allocator, .enabled = true },
+    };
+    const merged = mergeServiceOptions(env, explicit);
+    try std.testing.expectEqual(@as(?u64, 5000), merged.timeout_ms);
+    try std.testing.expectEqual(@as(?u32, 2), merged.max_retries);
+    try std.testing.expectEqual(@as(?i64, 500), merged.retry_base_ms);
+    try std.testing.expect(merged.rateLimiter != null);
+    try std.testing.expect(merged.rateLimiter.?.enabled);
+}
+
+pub fn addHttpService(self: *App, name: []const u8, address: []const u8, opts: zeroClient.ServiceOptions) !void {
+    const resolved = zeroClient.fromEnv(self.container, name);
+    const merged = mergeServiceOptions(resolved, opts);
 
     const service = try zeroClient.createWithConfig(
         self.container,
         name,
         address,
-        resolved,
+        merged,
     );
 
     try self.container.registerZeroClient(service);
@@ -1204,11 +1236,11 @@ pub fn addOutbox(self: *App, opts: outbox.Options) !void {
 }
 
 pub fn addSubscription(self: *App, topic: []const u8, hook: fn (*root.Context) anyerror!void) !void {
-    if (self.container.pubsub == null) {
+    if (self.container.pubSub == null) {
         self.container.log.err("pubsub is disabled, topic subscription is not available.");
-        return;
+        return error.PubSubNotConfigured;
     }
-    try self.container.pubsub.?.addSubscriber(topic, hook);
+    try self.container.pubSub.?.addSubscriber(topic, hook);
 }
 
 /// Register a named KV store backend (redis / nats_kv / memory / sqlite) and
@@ -1356,7 +1388,7 @@ pub fn addRestHandlers(self: *App, comptime T: type, comptime opts: root.AutoCru
 pub fn addKafkaSubscription(self: *App, topic: []const u8, hook: fn (*root.Context) anyerror!void) !void {
     if (self.container.Kafka == null) {
         self.container.log.err("pubsub is disabled, topic subscription is not available.");
-        return;
+        return error.PubSubNotConfigured;
     }
 
     try self.container.Kafka.?.addSubscriber(topic, hook);
@@ -1365,7 +1397,7 @@ pub fn addKafkaSubscription(self: *App, topic: []const u8, hook: fn (*root.Conte
 pub fn addNatsSubscription(self: *App, topic: []const u8, hook: fn (*root.Context) anyerror!void) !void {
     if (self.container.Nats == null) {
         self.container.log.err("pubsub is disabled, topic subscription is not available.");
-        return;
+        return error.PubSubNotConfigured;
     }
 
     try self.container.Nats.?.addSubscriber(topic, hook);
@@ -1375,7 +1407,7 @@ pub fn addNatsSubscription(self: *App, topic: []const u8, hook: fn (*root.Contex
 pub fn addPubSubSubscription(self: *App, topic: []const u8, hook: fn (*root.Context) anyerror!void) !void {
     if (self.container.pubSub == null) {
         self.container.log.err("pubsub is disabled, topic subscription is not available.");
-        return;
+        return error.PubSubNotConfigured;
     }
 
     try self.container.pubSub.?.addSubscriber(topic, hook);
@@ -1385,7 +1417,7 @@ pub fn addPubSubSubscription(self: *App, topic: []const u8, hook: fn (*root.Cont
 pub fn addRedisSubscription(self: *App, topic: []const u8, hook: fn (*root.Context) anyerror!void) !void {
     if (self.container.Redis == null) {
         self.container.log.err("redis pubsub is disabled, topic subscription is not available.");
-        return;
+        return error.PubSubNotConfigured;
     }
 
     try self.container.Redis.?.addSubscriber(topic, hook);
@@ -1439,6 +1471,7 @@ pub fn addOAuthKeyRefresher(self: *App) anyerror!void {
                     self.container.log.any(e);
                     return;
                 };
+                defer ctx.cleanup();
                 AuthProvider.refreshKeys(&ctx) catch |e| self.container.log.any(e);
             },
             else => {},

@@ -23,6 +23,32 @@ pub const Options = struct {
     base_backoff_ms: u64 = 1000,
 };
 
+/// Current-timestamp SQL for the outbox. SQLite has no `NOW()` function; its
+/// `CURRENT_TIMESTAMP` keyword is the portable equivalent. Using the wrong one
+/// makes every poll silently fail to update a row.
+fn nowExpr(dialect: root.datasourceInterface.Dialect) []const u8 {
+    return switch (dialect) {
+        .sqlite => "CURRENT_TIMESTAMP",
+        else => "NOW()",
+    };
+}
+
+/// Build an UPDATE statement for the outbox with the dialect's timestamp
+/// expression. Kept separate so tests can assert SQLite never receives NOW().
+fn updateSql(
+    allocator: std.mem.Allocator,
+    table: []const u8,
+    dialect: root.datasourceInterface.Dialect,
+    set_clause: []const u8,
+    id_ph: []const u8,
+) ![]const u8 {
+    return std.fmt.allocPrint(
+        allocator,
+        "UPDATE {s} SET {s}, next_attempt_at = {s} WHERE id = {s}",
+        .{ table, set_clause, nowExpr(dialect), id_ph },
+    );
+}
+
 /// Placeholder for positional argument `n`. Postgres and DuckGres use `$N`; every
 /// other backend uses `?`. Always returns an allocator-owned slice.
 fn ph(alloc: std.mem.Allocator, dialect: root.datasourceInterface.Dialect, n: usize) ![]const u8 {
@@ -44,10 +70,7 @@ pub fn ddlFor(alloc: std.mem.Allocator, table: []const u8, dialect: root.datasou
         .duckdb => "id BIGINT PRIMARY KEY",
         else => "id BIGINT PRIMARY KEY",
     };
-    const now = switch (dialect) {
-        .sqlite => "CURRENT_TIMESTAMP",
-        else => "NOW()",
-    };
+    const now = nowExpr(dialect);
     const text = switch (dialect) {
         .clickhouse => "String",
         else => "TEXT",
@@ -128,7 +151,7 @@ pub fn pollAndPublish(ctx: *root.Context, pubsub: *root.PubSub, table: []const u
 
     const ddl = try ddlFor(alloc, table, d);
     defer alloc.free(ddl);
-    ctx.SQL.exec(ctx, ddl, .{}) catch {};
+    try ctx.SQL.exec(ctx, ddl, .{});
 
     const a1 = try ph(alloc, d, 1);
     defer alloc.free(a1);
@@ -152,24 +175,25 @@ pub fn pollAndPublish(ctx: *root.Context, pubsub: *root.PubSub, table: []const u
         }) catch {
             const id_ph = try ph(alloc, d, 1);
             defer alloc.free(id_ph);
-            const upd = try std.fmt.allocPrint(
-                alloc,
-                "UPDATE {s} SET attempts = attempts + 1, next_attempt_at = NOW() WHERE id = {s}",
-                .{ table, id_ph },
-            );
+            const upd = try updateSql(alloc, table, d, "attempts = attempts + 1", id_ph);
             defer alloc.free(upd);
-            ctx.SQL.exec(ctx, upd, .{row.id}) catch {};
+            ctx.SQL.exec(ctx, upd, .{row.id}) catch |err| {
+                ctx.err("outbox: failed to record publish failure");
+                ctx.any(err);
+            };
             continue;
         };
         const id_ph = try ph(alloc, d, 1);
         defer alloc.free(id_ph);
-        const upd = try std.fmt.allocPrint(
-            alloc,
-            "UPDATE {s} SET status = 'sent', next_attempt_at = NOW() WHERE id = {s}",
-            .{ table, id_ph },
-        );
+        const upd = try updateSql(alloc, table, d, "status = 'sent'", id_ph);
         defer alloc.free(upd);
-        ctx.SQL.exec(ctx, upd, .{row.id}) catch {};
+        ctx.SQL.exec(ctx, upd, .{row.id}) catch |err| {
+            // A row that was published but not marked sent would publish again
+            // on the next poll. Surface the error instead of hiding it.
+            ctx.err("outbox: failed to mark row sent");
+            ctx.any(err);
+            return err;
+        };
         sent += 1;
     }
     return sent;
@@ -209,6 +233,19 @@ test "outbox ddl contains table name and CREATE" {
     try std.testing.expect(std.mem.indexOf(u8, ddl, "outbox_messages") != null);
     try std.testing.expect(std.mem.indexOf(u8, ddl, "CREATE TABLE IF NOT EXISTS") != null);
     try std.testing.expect(std.mem.indexOf(u8, ddl, "BIGSERIAL") != null);
+}
+
+test "outbox sqlite update uses CURRENT_TIMESTAMP instead of NOW()" {
+    const a = std.testing.allocator;
+    const upd = try updateSql(a, "outbox_messages", .sqlite, "status = 'sent'", "?");
+    defer a.free(upd);
+    try std.testing.expect(std.mem.indexOf(u8, upd, "CURRENT_TIMESTAMP") != null);
+    try std.testing.expect(std.mem.indexOf(u8, upd, "NOW()") == null);
+
+    const pg = try updateSql(a, "outbox_messages", .postgres, "status = 'sent'", "$1");
+    defer a.free(pg);
+    try std.testing.expect(std.mem.indexOf(u8, pg, "NOW()") != null);
+    try std.testing.expect(std.mem.indexOf(u8, pg, "$1") != null);
 }
 
 test "outbox backoff grows and caps" {

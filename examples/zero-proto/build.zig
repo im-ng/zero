@@ -9,9 +9,8 @@ pub fn build(b: *std.Build) void {
     const sqlite = b.option(bool, "sqlite", "Enable SQLite in-process SQL support (default on)") orelse true;
 
     const zero = b.dependency("zero", .{ .kafka = kafka, .duckdb = duckdb, .sqlite = sqlite });
-    // `protobuf` is needed only at build time for codegen. Generated structs
-    // reach the codec through `zero.protobuf`; the source never imports the
-    // `protobuf` module directly.
+    // The generated files in `src/proto/` import `protobuf` directly. Add the
+    // module to the example root, not only to zero's module graph.
     const protobuf = b.dependency("protobuf", .{});
     const protobuf_mod = @import("protobuf");
 
@@ -25,6 +24,7 @@ pub fn build(b: *std.Build) void {
     });
 
     exe.root_module.addImport("zero", zero.module("zero"));
+    exe.root_module.addImport("protobuf", protobuf.module("protobuf"));
 
     // Generate Zig structs from the `.proto` definitions under `proto/`. Run
     // `zig build gen-proto` after a `.proto` change. The first run downloads
