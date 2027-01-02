@@ -51,7 +51,7 @@ fn registerStores(app: *App) !void {
         try app.addKVStore("redis", .redis, .{});
     }
 
-    if (std.mem.eql(u8, cfg.get("PUBSUB_BACKEND"), "nats")) {
+    if (std.mem.eql(u8, cfg.get("PUBSUB_BACKEND"), "NATS")) {
         try app.addKVStore("natskv", .nats_kv, .{ .bucket = "zero-kv" });
     }
 }

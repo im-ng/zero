@@ -38,7 +38,8 @@ fn index(ctx: *Context) !void {
         \\ =================================
         \\
         \\ Publishes through the unified ctx.PubSub handle. The backend
-        \\ (Kafka / MQTT / NATS) is selected by PUBSUB_BACKEND in configs/.env.
+        \\ (Kafka / MQTT / NATS / SQS / GCP Pub/Sub) is selected by
+        \\ PUBSUB_BACKEND in configs/.env.
         \\
         \\ GET  /publish?message=hello&topic=zero   publish via query string
         \\ POST /publish  (raw body = message; ?topic= overrides)   publish body

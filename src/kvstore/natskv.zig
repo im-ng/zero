@@ -17,10 +17,11 @@ pub const KVNats = struct {
     pub fn get(self: *KVNats, ctx: *root.Context, key: []const u8) !?[]const u8 {
         const entry = try self.kv.get(key);
         if (entry) |e| {
-            const value = try ctx.allocator.dupe(u8, e.value);
             var owned = e;
-            owned.deinit();
-            return value;
+            defer owned.deinit();
+            // NATS KV keeps a delete/purge marker as the latest entry.
+            if (owned.operation != .put) return null;
+            return try ctx.allocator.dupe(u8, owned.value);
         }
         return null;
     }
@@ -37,8 +38,8 @@ pub const KVNats = struct {
         const entry = try self.kv.get(key);
         if (entry) |e| {
             var owned = e;
-            owned.deinit();
-            return true;
+            defer owned.deinit();
+            return owned.operation == .put;
         }
         return false;
     }

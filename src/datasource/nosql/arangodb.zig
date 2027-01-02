@@ -120,7 +120,18 @@ pub const ArangoDB = struct {
         const sb = try res.allocBody(ctx.allocator, .{});
         defer sb.deinit();
         if (sb.pos == 0) return null;
-        return try ctx.allocator.dupe(u8, sb.buf[0..sb.pos]);
+        const response_body = try ctx.allocator.dupe(u8, sb.buf[0..sb.pos]);
+        var parsed = std.json.parseFromSlice(std.json.Value, ctx.allocator, response_body, .{}) catch return response_body;
+        defer parsed.deinit();
+        if (parsed.value == .object) {
+            if (parsed.value.object.get("result")) |result| {
+                if (result == .array and result.array.items.len == 0) {
+                    ctx.allocator.free(response_body);
+                    return null;
+                }
+            }
+        }
+        return response_body;
     }
 
     /// Run an AQL REMOVE statement through `/_api/cursor`.

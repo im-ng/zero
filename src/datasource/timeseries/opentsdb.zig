@@ -96,6 +96,12 @@ pub const OpenTSDB = struct {
             return error.OpenTSDBQueryFailed;
         }
 
+        // OpenTSDB gzips its response when the client accepts gzip. The zul
+        // helper trusts `content-length` as the decompressed size, so drop the
+        // compressed length and let the reader consume the full decoded body.
+        if (res.res.head.content_encoding != .identity) {
+            _ = res.headers.remove("content-length");
+        }
         const sb = try res.allocBody(ctx.allocator, .{});
         defer sb.deinit();
         return try ctx.allocator.dupe(u8, sb.buf[0..sb.pos]);

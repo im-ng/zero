@@ -1,8 +1,9 @@
 # zero-pubsub-publisher
 
-A single Zero example that publishes to **Kafka, MQTT, or NATS** through the
-unified `ctx.pubsub` interface. The backend is chosen entirely by environment
-configuration — no code change needed to switch brokers.
+A single Zero example that publishes to **Kafka, MQTT, NATS, SQS, or GCP
+Pub/Sub** through the unified `ctx.pubsub` interface. The backend is chosen
+entirely by environment configuration — no code change needed to switch
+brokers.
 
 ## Configure the backend
 
@@ -11,6 +12,10 @@ Set `PUBSUB_BACKEND` in `configs/.env`:
 - `MQTT` → set `MQTT_HOST` / `MQTT_PORT`
 - `KAFKA` → set `PUBSUB_BROKER` (bootstrap.servers)
 - `NATS` → set `PUBSUB_BROKER` (`nats://host:port`)
+- `SQS` → set `AWS_REGION`, `AWS_ACCESS_KEY`, `AWS_SECRET_KEY`, and
+  `SQS_QUEUE_URL`
+- `GCP` → set `GCP_PROJECT`, `GCP_SUBSCRIPTION`, and `GCP_ENDPOINT` (or the
+  client-credentials keys)
 
 The topic defaults to `zero` (`PUBSUB_TOPIC`).
 

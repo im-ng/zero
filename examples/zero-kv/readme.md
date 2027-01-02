@@ -11,7 +11,7 @@ store and lights up SQLite / Redis / NATS KV as they become available.
 | `mem`   | memory  | always on (no env)                      |
 | `sqlkv` | sqlite  | `DB_DIALECT=sqlite` + `SQLITE_PATH`     |
 | `redis` | redis   | `REDIS_HOST` + `REDIS_PORT`             |
-| `natskv`| nats_kv | `PUBSUB_BACKEND=nats` + `PUBSUB_BROKER` |
+| `natskv`| nats_kv | `PUBSUB_BACKEND=NATS` + `PUBSUB_BROKER` |
 
 ## Routes
 

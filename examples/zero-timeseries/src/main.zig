@@ -35,23 +35,31 @@ pub fn main(init: std.process.Init) !void {
 pub fn index(ctx: *Context) !void {
     ctx.response.setStatus(.ok);
     ctx.response.body =
-        \\ InfluxDB (time-series) demo.
+        \\ Time-series demo (InfluxDB or OpenTSDB).
         \\ Routes:
-        \\   POST /points    write a point (JSON body:
+        \\   POST /points    write an InfluxDB point (JSON body:
         \\                    {"measurement":"cpu","tags":"host=server1",
         \\                     "fields":"usage=42.1","ts":null})
-        \\   POST /write    write a point (InfluxDB line protocol body:
-        \\                    cpu,host=server1 usage=42.1)
-        \\   GET  /query?q=<sql>   run a SQL/InfluxQL query
-        \\   POST /query            run a SQL/InfluxQL query (request body)
+        \\   POST /write     write a point (InfluxDB line protocol or
+        \\                    OpenTSDB JSON point)
+        \\   GET  /query?q=<query>  run a query (query string)
+        \\   POST /query            run a query (request body)
         \\
-        \\ Set INFLUXDB_URL / INFLUXDB_BUCKET in configs/.env.
+        \\ Set INFLUXDB_URL / INFLUXDB_BUCKET or OPENTSDB_URL in configs/.env.
     ;
 }
 
 pub fn writePoint(ctx: *Context) !void {
     if (ctx.Timeseries) |ts| {
         const body = ctx.request.?.body() orelse "";
+        if (ts.backend == .opentsdb) {
+            ts.write(ctx, body) catch |e| {
+                if (timeseriesUpstreamError(ctx, e)) return;
+                return e;
+            };
+            try ctx.response.json(.{ .status = "written" }, .{});
+            return;
+        }
         const parsed = std.json.parseFromSlice(struct {
             measurement: []const u8,
             tags: []const u8 = "",
@@ -133,20 +141,22 @@ fn badRequest(ctx: *Context, msg: []const u8) void {
     ctx.response.json(.{ .message = msg }, .{}) catch {};
 }
 
-/// Map an InfluxDB upstream failure to an explicit error response. The datasource
-/// does not log; status and message live on `ts.lastError()` and are surfaced
-/// here. Return true when handled; the response is already written.
+/// Map an upstream time-series failure to an explicit error response. The
+/// datasource does not log; status and message live on `ts.lastError()` and are
+/// surfaced here. Return true when handled; the response is already written.
 fn timeseriesUpstreamError(ctx: *Context, err: anyerror) bool {
     const is_influx = err == error.InfluxDBWriteFailed or
         err == error.InfluxDBQueryFailed;
-    if (!is_influx) return false;
+    const is_opentsdb = err == error.OpenTSDBWriteFailed or
+        err == error.OpenTSDBQueryFailed;
+    if (!is_influx and !is_opentsdb) return false;
     const detail = ctx.Timeseries.?.lastError() orelse return false;
     ctx.response.setStatus(switch (detail.status) {
         401, 403 => .unauthorized,
         404 => .not_found,
         else => .bad_gateway,
     });
-    ctx.response.json(.{ .err = "influxdb_upstream_failed", .status = detail.status, .message = detail.message }, .{}) catch {};
+    ctx.response.json(.{ .err = "timeseries_upstream_failed", .status = detail.status, .message = detail.message }, .{}) catch {};
     return true;
 }
 

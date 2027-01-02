@@ -204,7 +204,7 @@ pub const GCP = struct {
 
         const token = self.ensureToken() catch return;
         const url = try std.fmt.allocPrint(a, "{s}/v1/projects/{s}/subscriptions/{s}:pull", .{ self.endpoint, self.project, self.subscription });
-        const body = "{\"maxMessages\":10,\"returnImmediately\":false}";
+        const body = "{\"maxMessages\":10,\"returnImmediately\":true}";
 
         var client = zul.http.Client.init(utils.io, a);
         defer client.deinit();
@@ -221,7 +221,7 @@ pub const GCP = struct {
         defer sb.deinit();
         const raw = try a.dupe(u8, sb.string());
 
-        const parsed = std.json.parseFromSlice(PullResp, a, raw, .{}) catch return;
+        const parsed = std.json.parseFromSlice(PullResp, a, raw, .{ .ignore_unknown_fields = true }) catch return;
         defer parsed.deinit();
         const msgs = parsed.value.receivedMessages orelse return;
 
